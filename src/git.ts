@@ -13,13 +13,13 @@ const DEV_ENDINGS = ['dev', '-test']
 const devEnding = (name: string) => DEV_ENDINGS.findIndex((ending) => name.endsWith(ending))
 const isDevName = (name: string) => devEnding(name) !== -1
 
-const LOCAL = 'refs/heads/'
-const ORIGIN = 'refs/remotes/origin/'
+export const LOCAL = 'refs/heads/'
+export const ORIGIN = 'refs/remotes/origin/'
 const FETCH_TIMEOUT_MS = 45_000
 // Long, as stopping git halfway would leave files of both branches.
-const CHANGE_TIMEOUT_MS = 60_000
+export const CHANGE_TIMEOUT_MS = 60_000
 // By default git replaces an ignored file, such as a local .env, without a word.
-const KEEP_IGNORED = '--no-overwrite-ignore'
+export const KEEP_IGNORED = '--no-overwrite-ignore'
 const SKIPPED_FOLDERS = new Set(['node_modules'])
 
 /** Repos up to two folders below `root`. */
@@ -76,12 +76,12 @@ const SAFE_SETTINGS = new RegExp(`^(${[
   'include\\.path|includeif\\.[^]*\\.path'
 ].join('|')})$`)
 
-async function requireSafeSettings(path: string, action: string): Promise<void> {
+export async function requireSafeSettings(path: string, action: string): Promise<void> {
   const unsafe = (await ownSettings(path)).find((name) => !SAFE_SETTINGS.test(name))
   if (unsafe) throw new Error(`not ${action}, as its own git settings have ${JSON.stringify(unsafe)}, which may be unsafe`)
 }
 
-async function readStatus(path: string): Promise<string> {
+export async function readStatus(path: string): Promise<string> {
   const filter = (await ownSettings(path)).find((name) => RUNS_ON_STATUS.test(name))
   if (filter) throw new Error(`not read, as its own git settings run a program (${JSON.stringify(filter)})`)
   // Looking inside submodules would apply their settings, which were not checked.
@@ -105,7 +105,7 @@ export async function fetchOrigin(path: string): Promise<void> {
   ], path, FETCH_TIMEOUT_MS)
 }
 
-async function readRefs(path: string, prefix: string): Promise<Ref[]> {
+export async function readRefs(path: string, prefix: string): Promise<Ref[]> {
   const out = await run('git', ['for-each-ref', '--format=%(refname) %(objectname) %(committerdate:unix)', prefix], path)
   return out.split('\n').filter(Boolean).map((line) => {
     const [name, sha, seconds] = line.split(' ')
@@ -287,13 +287,13 @@ export async function pullBranch(path: string, branch: string): Promise<void> {
   await moveForward(path, target)
 }
 
-const commits = (count: number) => `${count} commit${count === 1 ? '' : 's'}`
+export const commits = (count: number) => `${count} commit${count === 1 ? '' : 's'}`
 
 /** How many commits `to` has that `from` does not. */
-const countNew = async (path: string, from: string, to: string, ...options: string[]) =>
+export const countNew = async (path: string, from: string, to: string, ...options: string[]) =>
   Number(await run('git', ['rev-list', '--count', ...options, `${from}..${to}`], path))
 
-async function requireOrigin(path: string, branch: string): Promise<string> {
+export async function requireOrigin(path: string, branch: string): Promise<string> {
   const ref = (await readRefs(path, ORIGIN)).find(({ name }) => name === branch)
   if (!ref) throw new Error(`not merged: GitLab has no branch ${branch}`)
   return ref.sha
@@ -301,41 +301,56 @@ async function requireOrigin(path: string, branch: string): Promise<string> {
 
 const CONFLICTS_SHOWN = 5
 
-/** The files of `theirs` merged into `ours`, made without touching the repo's own. `side` names the other one. */
-async function mergeFiles(path: string, ours: string, theirs: string, side: string): Promise<string> {
-  try {
-    const out = await run('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs], path)
-    return out.split('\0')[0]
-  } catch (error) {
+/** A merge that stopped at conflicts, before anything was changed. */
+export class ConflictError extends Error {}
+
+/** The files of `theirs` merged into `ours`, with marks in the conflicting ones, made without touching the repo's own. */
+export async function mergeTree(path: string, ours: string, theirs: string): Promise<{ tree: string; conflicts: string[] }> {
+  const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs]
+  const out = await run('git', args, path).catch((error) => {
     // 1 means conflicts: the tree, then each file.
-    if (!(error instanceof ToolError) || error.code !== 1) throw error
-    const files = error.stdout.split('\0').slice(1).filter(Boolean)
-    const more = files.length > CONFLICTS_SHOWN ? ` and ${files.length - CONFLICTS_SHOWN} more` : ''
-    throw new Error(`not merged: ${side} conflicts in ${files.slice(0, CONFLICTS_SHOWN).join(', ')}${more}. Nothing was changed; merge it in the terminal`)
-  }
+    if (error instanceof ToolError && error.code === 1) return error.stdout
+    throw error
+  })
+  const [tree, ...conflicts] = out.split('\0').filter(Boolean)
+  return { tree, conflicts }
+}
+
+/** `side` names the other one. */
+async function mergeFiles(path: string, ours: string, theirs: string, side: string): Promise<string> {
+  const { tree, conflicts } = await mergeTree(path, ours, theirs)
+  if (conflicts.length === 0) return tree
+  const more = conflicts.length > CONFLICTS_SHOWN ? ` and ${conflicts.length - CONFLICTS_SHOWN} more` : ''
+  throw new ConflictError(`not merged: ${side} conflicts in ${conflicts.slice(0, CONFLICTS_SHOWN).join(', ')}${more}. Nothing was changed`)
 }
 
 /** A commit that merges `theirs` into `ours`, or `theirs` itself when `ours` has nothing of its own. Moves no branch. */
-async function mergeCommits(path: string, ours: string, theirs: string, side: string, message: string): Promise<string> {
+export async function mergeCommits(path: string, ours: string, theirs: string, side: string, message: string): Promise<string> {
   if (await countNew(path, theirs, ours) === 0) return theirs
   const files = await mergeFiles(path, ours, theirs, side)
   return (await run('git', ['commit-tree', files, '-p', ours, '-p', theirs, '-m', message], path)).trim()
 }
 
 /** Moves the checked-out branch forward. Git refuses when that would overwrite an uncommitted or ignored file. */
-const moveForward = (path: string, target: string) =>
+export const moveForward = (path: string, target: string) =>
   run('git', ['merge', '--ff-only', '--quiet', '--no-autostash', '--no-verify-signatures', KEEP_IGNORED, target], path, CHANGE_TIMEOUT_MS)
 
-/** Merges the release branch, as GitLab has it, into the checked-out branch. Says what it did. */
-export async function getLatest(path: string, branch: string, releaseBranch: string): Promise<string> {
-  const current = (await run('git', ['branch', '--show-current'], path)).trim()
-  if (current !== branch) throw new Error(`not merged: ${branch} is not checked out, so switch to it first`)
+export const currentBranchOf = async (path: string) => (await run('git', ['branch', '--show-current'], path)).trim()
+
+/** The release branch as GitLab has it, once `branch` is ready to take it. */
+export async function requireLatest(path: string, branch: string, releaseBranch: string): Promise<string> {
+  if (await currentBranchOf(path) !== branch) throw new Error(`not merged: ${branch} is not checked out, so switch to it first`)
   await fetchOrigin(path)
   if (await readStatus(path)) throw new Error('not merged: this repo has uncommitted files')
   const pushed = (await readRefs(path, ORIGIN)).find(({ name }) => name === branch)
   const missing = pushed ? await countNew(path, 'HEAD', pushed.sha) : 0
   if (missing > 0) throw new Error(`not merged: GitLab has ${commits(missing)} this branch does not have, so pull first`)
-  const latest = await requireOrigin(path, releaseBranch)
+  return requireOrigin(path, releaseBranch)
+}
+
+/** Merges the release branch, as GitLab has it, into the checked-out branch. Says what it did. */
+export async function getLatest(path: string, branch: string, releaseBranch: string): Promise<string> {
+  const latest = await requireLatest(path, branch, releaseBranch)
   const count = await countNew(path, 'HEAD', latest)
   if (count === 0) return `Already has the latest ${releaseBranch}.`
   // On the side first: `git merge` would stop halfway at a conflict, and keeps ignored files only when moving forward.
@@ -345,7 +360,7 @@ export async function getLatest(path: string, branch: string, releaseBranch: str
 }
 
 /** A repo can name other addresses to push to than the one it fetches from. */
-async function requireOneAddress(path: string): Promise<void> {
+export async function requireOneAddress(path: string): Promise<void> {
   const out = await run('git', ['config', '--includes', '--null', '--get-regexp', '^remote\\.origin\\.(push)?url$'], path)
   // Each is the name, a line break and the address.
   const addresses = new Set(out.split('\0').filter(Boolean).map((entry) => entry.slice(entry.indexOf('\n') + 1)))
@@ -353,7 +368,7 @@ async function requireOneAddress(path: string): Promise<void> {
 }
 
 /** Refused unless GitLab's branch is still at `seen` (empty: not there): a plain push would bring back a deleted one. */
-async function push(path: string, sha: string, branch: string, seen: string, ...options: string[]): Promise<void> {
+export async function push(path: string, sha: string, branch: string, seen: string, ...options: string[]): Promise<void> {
   const ref = `${LOCAL}${branch}`
   try {
     await run('git', [
@@ -384,13 +399,17 @@ export async function pushBranch(path: string, branch: string): Promise<string> 
   return `Pushed ${commits(count)} to ${branch}.`
 }
 
+export async function requirePushed(path: string, branch: string, pushed: string): Promise<void> {
+  const unpushed = await countNew(path, pushed, `${LOCAL}${branch}`)
+  if (unpushed > 0) throw new Error(`not merged: the branch has ${commits(unpushed)} that GitLab does not have, so push first`)
+}
+
 /** Merges `branch` into `dev`, both as GitLab has them, and pushes `dev`. Checks nothing out. Says what it did. */
 export async function mergeToDev(path: string, branch: string, dev: string): Promise<string> {
   await requireOneAddress(path)
   await fetchOrigin(path)
   const [source, target] = [await requireOrigin(path, branch), await requireOrigin(path, dev)]
-  const unpushed = await countNew(path, source, `${LOCAL}${branch}`)
-  if (unpushed > 0) throw new Error(`not merged: the branch has ${commits(unpushed)} that GitLab does not have, so push first`)
+  await requirePushed(path, branch, source)
   if (await countNew(path, target, source) === 0) return `${dev} already has this branch.`
   const merged = await mergeCommits(path, target, source, dev, `Merge branch '${branch}' into ${dev}`)
   await push(path, merged, dev, target)

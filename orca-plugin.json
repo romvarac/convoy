@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "convoy",
   "name": "Convoy",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "One ticket across all its repos: branches, merge requests, CI, and what to do next.",
   "engines": {
     "orca": ">=1.4.300"
@@ -50,6 +50,12 @@
         "title": "Dev branch per repo, such as web-app: develop, api: deploy-test (optional; else names ending in dev or -test)",
         "type": "string",
         "default": ""
+      },
+      {
+        "key": "editorCommand",
+        "title": "Editor command that opens a repo to resolve conflicts, such as code or cursor",
+        "type": "string",
+        "default": "code"
       },
       {
         "key": "ticketUrl",

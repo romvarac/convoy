@@ -9,7 +9,7 @@ const LIST = [{ key: 'APP-179', name: '', repoCount: 10, lastCommitAt: NOW, late
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount: number }; changesError?: string; actError?: string; failFor?: string; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
@@ -36,9 +36,13 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
       'repo.diff': ({ path }) => ({ diff: `@@ diff of ${path}`, isCut: path.endsWith('service.go') }),
       'repo.switch': async (input) => { await options.hold; return act('switch', input) },
       'repo.pull': (input) => act('pull', input),
-      'repo.getLatest': async (input) => { await options.hold; act('getLatest', input); if (input.repo === options.failFor) throw new Error('not merged: main conflicts in a.go'); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
-      'repo.mergeToDev': (input) => { act('mergeToDev', input); return { message: 'Merged into feature/APP-179-dev and pushed.' } },
+      'repo.getLatest': async (input) => { await options.hold; act('getLatest', input); if (options.conflict) return { message: 'not merged: main conflicts in a.go', hasConflict: true }; if (input.repo === options.failFor) throw new Error('not merged: main conflicts in a.go'); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
+      'repo.mergeToDev': (input) => { act('mergeToDev', input); if (options.conflict) return { message: 'not merged: conflicts in a.go', hasConflict: true }; return { message: 'Merged into feature/APP-179-dev and pushed.' } },
       'repo.push': (input) => { act('push', input); if (input.repo === options.failFor) throw new Error('not pushed: protected'); return { message: 'Pushed 2 commits.' } },
+      'repo.resolve': (input) => { act('resolve', input); return { message: 'Opened' } },
+      'repo.openEditor': (input) => act('openEditor', input),
+      'repo.finishMerge': (input) => { act('finishMerge', input); return { message: 'Merged' } },
+      'repo.cancelMerge': (input) => act('cancelMerge', input),
       'repo.openFile': (input) => act('openFile', input),
       'repo.openTerminal': (input) => act('openTerminal', input),
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
@@ -596,5 +600,67 @@ test('pushes every ticket branch with something to push after a second press, an
 test('has nothing to press for all when nothing is left to push', async () => {
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) }).view
   assert.equal(view.find({ text: 'Push all' })?.props.disabled, true)
+  await view.unmount()
+})
+test('offers to resolve a conflict in the editor, for dev and for the latest', async () => {
+  const s = start({ branch: BRANCH, ticket: withDev, conflict: true })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(view.find({ text: 'Resolve in editor' }), null)
+  await view.press({ text: 'Merge to APP-179-dev' })
+  await view.press({ text: 'Merge and push' })
+  assert.ok(view.find({ text: 'not merged: conflicts in a.go' }))
+  await view.press({ text: 'Resolve in editor' })
+  assert.deepEqual(s.acts.at(-1), ['resolve', { key: 'APP-179', repo: 'web-app', branch: BRANCH, dev: DEV }])
+  await view.unmount()
+  const latest = start({ branch: BRANCH, conflict: true, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) })
+  const other = await latest.view
+  await other.press({ text: 'one', type: 'Button' })
+  await other.press({ text: 'Get latest' })
+  await other.press({ text: 'Resolve in editor' })
+  assert.deepEqual(latest.acts.at(-1), ['resolve', { key: 'APP-179', repo: 'one', branch: BRANCH, dev: null }])
+  await other.unmount()
+})
+test('getting the latest for all counts a conflict as not done', async () => {
+  const view = await start({ branch: BRANCH, conflict: true, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) }).view
+  await view.press({ text: 'Get latest for all' })
+  await view.press({ text: 'Update 1 repo' })
+  assert.ok(view.find({ label: '0 of 1 repo have the latest' }))
+  await view.unmount()
+})
+const merging = (over: object = {}) => () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: DEV, checkout: 'other-branch',
+  merge: { branch: BRANCH, into: DEV, from: BRANCH, left: ['a.go'], isCommitted: false, ...over } })] })
+test('shows a merge under way, and pushes or cancels it only after a second press', async () => {
+  const s = start({ branch: BRANCH, ticket: merging() })
+  const view = await s.view
+  assert.ok(view.find({ label: 'Merging APP-179-x into APP-179-dev' }))
+  assert.ok(view.find({ text: 'a.go' }))
+  assert.equal(view.find({ text: 'Switch to ticket branch' }), null)
+  await view.press({ text: 'Open editor' })
+  await view.press({ text: 'Finish and push' })
+  await view.press({ text: 'Back' })
+  await view.press({ text: 'Cancel merge' })
+  assert.deepEqual(s.acts, [['openEditor', { repo: 'web-app' }]])
+  await view.press({ text: 'Drop the merge' })
+  const input = { key: 'APP-179', repo: 'web-app', branch: BRANCH, into: DEV }
+  assert.deepEqual(s.acts.at(-1), ['cancelMerge', input])
+  await view.press({ text: 'Finish and push' })
+  await view.press({ text: 'Push to APP-179-dev' })
+  assert.deepEqual(s.acts.at(-1), ['finishMerge', input])
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('a merge of the latest finishes at once, as nothing is pushed', async () => {
+  const s = start({ branch: BRANCH, ticket: merging({ into: BRANCH, from: 'main' }) })
+  const view = await s.view
+  await view.press({ text: 'Finish merge' })
+  assert.deepEqual(s.acts, [['finishMerge', { key: 'APP-179', repo: 'web-app', branch: BRANCH, into: BRANCH }]])
+  await view.unmount()
+})
+test('a merge committed in the editor can be pushed or left, not cancelled', async () => {
+  const view = await start({ branch: BRANCH, ticket: merging({ left: [], isCommitted: true }) }).view
+  assert.equal(view.find({ text: 'Cancel merge' }), null)
+  assert.ok(view.find({ text: 'Finish and push' }))
+  assert.ok(view.find({ text: 'Switch to ticket branch' }))
   await view.unmount()
 })

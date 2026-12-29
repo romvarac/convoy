@@ -6,7 +6,8 @@ import {
 import { branchFacts, describeCheckout, describePush, describeUnpushed, devFact, pipelineFact, shortBranch, stageTone, type Fact } from './describe'
 import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
-import { LISTED_WEEKS, type BranchChanges, type DevMerge, type NeedView, type RepoView, type Stage, type TicketListItem, type TicketRecord, type TicketView, type WaitView } from './protocol'
+import { MergeCard, resetMergeStep } from './merge'
+import { LISTED_WEEKS, type BranchChanges, type DevMerge, type MergeAnswer, type MergeView, type NeedView, type RepoView, type Stage, type TicketListItem, type TicketRecord, type TicketView, type WaitView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
 const REQUEST_TIMEOUT_MS = 90_000
@@ -46,6 +47,9 @@ const repoFailure = atom<string | null>(null)
 const repoNotice = atom<string | null>(null)
 /** The dev branch that a second press merges into and pushes. */
 const devToConfirm = atom<string | null>(null)
+/** A merge that stopped at conflicts; `dev` is null for getting the latest. */
+type Conflict = { branch: string; dev: string | null }
+const conflictFound = atom<(Conflict & { message: string }) | null>(null)
 const showsAllDev = atom(false)
 /** An action is changing files, so no other may start. */
 const isActing = atom(false)
@@ -97,6 +101,8 @@ function showRepo(name: string | null): void {
   set(repoFailure, null)
   set(repoNotice, null)
   set(devToConfirm, null)
+  set(conflictFound, null)
+  resetMergeStep()
   set(showsAllDev, false)
 }
 
@@ -134,18 +140,23 @@ function showFile(branch: string, path: string): Promise<void> {
 }
 
 /** Runs an action on the open repo; `isChange`: it alters the repo, so everything is read again. */
-async function act(action: () => Promise<{ message: string } | { done: true }>, isChange: boolean): Promise<void> {
+async function act(action: () => Promise<MergeAnswer | { done: true }>, isChange: boolean, conflict: Conflict | null = null): Promise<void> {
   if (read(isActing)) return
   set(isActing, true)
   set(repoNotice, null)
   set(devToConfirm, null)
+  set(conflictFound, null)
   let isDone = false
   // Noted here, as the answer is not shown when the repo was closed meanwhile.
   await askRepo(async () => {
     const answer = await action()
     isDone = true
     return answer
-  }, (answer) => set(repoNotice, 'message' in answer ? answer.message : null))
+  }, (answer) => {
+    if (!('message' in answer)) return
+    if (answer.hasConflict && conflict) set(conflictFound, { ...conflict, message: answer.message })
+    else set(repoNotice, answer.message)
+  })
   set(isActing, false)
   if (isDone && isChange) await load()
 }
@@ -162,9 +173,20 @@ const pull = (key: string, repo: string, branch: string) =>
 const push = (key: string, repo: string, branch: string) =>
   act(() => plugin.request('repo.push', { key, repo, branch }, changeOptions), true)
 const getLatest = (key: string, repo: string, branch: string) =>
-  act(() => plugin.request('repo.getLatest', { key, repo, branch }, changeOptions), true)
+  act(() => plugin.request('repo.getLatest', { key, repo, branch }, changeOptions), true, { branch, dev: null })
 const mergeToDev = (key: string, repo: string, branch: string, dev: string) =>
-  act(() => plugin.request('repo.mergeToDev', { key, repo, branch, dev }, changeOptions), true)
+  act(() => plugin.request('repo.mergeToDev', { key, repo, branch, dev }, changeOptions), true, { branch, dev })
+/** Opens the repo first, as the answer is shown inside it. */
+const actIn = (repo: string, action: Parameters<typeof act>[0], isChange: boolean) => {
+  if (read(openRepo) !== repo) showRepo(repo)
+  return act(action, isChange)
+}
+const resolveConflict = (key: string, repo: string, { branch, dev }: Conflict) =>
+  act(() => plugin.request('repo.resolve', { key, repo, branch, dev }, changeOptions), true)
+const finishMerge = (key: string, repo: string, { branch, into }: MergeView) =>
+  actIn(repo, () => plugin.request('repo.finishMerge', { key, repo, branch, into }, changeOptions), true)
+const cancelMerge = (key: string, repo: string, { branch, into }: MergeView) =>
+  actIn(repo, () => plugin.request('repo.cancelMerge', { key, repo, branch, into }, changeOptions), true)
 
 function open(key: string | null): Promise<void> {
   set(selected, key)
@@ -226,8 +248,8 @@ async function runForAll(key: string, kind: BulkKind, targets: BulkTarget[]): Pr
   for (const [index, { repo, branch }] of targets.entries()) {
     set(bulkProgress, `${BULK[kind].doing} ${index + 1} of ${targets.length}: ${repo}`)
     try {
-      const { message } = await plugin.request(BULK[kind].request, { key, repo, branch }, changeOptions)
-      items.push({ repo, text: message, isDone: true })
+      const answer: MergeAnswer = await plugin.request(BULK[kind].request, { key, repo, branch }, changeOptions)
+      items.push({ repo, text: answer.message, isDone: !answer.hasConflict })
     } catch (error) {
       items.push({ repo, text: (error as Error).message, isDone: false })
     }
@@ -520,6 +542,7 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
   const file = read(openFile)
   const error = read(repoFailure)
   const notice = read(repoNotice)
+  const conflict = read(conflictFound)
   const openMrs = repo.branches.flatMap((branch) => branch.mrs).filter((mr) => mr.state === 'open')
   const newMrs = repo.branches.flatMap(({ name, createMrUrl }) => (createMrUrl ? [{ name, url: createMrUrl }] : []))
   const isWaiting = hasBranch && !error && (file ? read(diff) === null : value === null)
@@ -535,12 +558,18 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
               {newMrs.length > 1 && name ? `Create MR for ${shortBranch(name)}` : 'Create MR'}
             </Button>
           ))}
-          <RepoActions repo={repo} ticketKey={ticketKey} />
+          {repo.merge ? null : <RepoActions repo={repo} ticketKey={ticketKey} />}
         </Box>
         <ConfirmDev repo={repo} ticketKey={ticketKey} />
         {read(isActing) ? <Spinner label="Working" /> : null}
         {notice ? <Text size="xs" tone="success">{notice}</Text> : null}
         {error ? <Text size="xs" tone="danger">{error}</Text> : null}
+        {conflict ? (
+          <Stack gap="xs">
+            <Text size="xs" tone="danger">{conflict.message}</Text>
+            <Row><Button size="sm" variant="solid" tone="accent" disabled={read(isActing)} onPress={() => resolveConflict(ticketKey, repo.name, conflict)}>Resolve in editor</Button></Row>
+          </Stack>
+        ) : null}
         {isWaiting ? <Spinner label="Reading changes" /> : null}
         {hasBranch ? null : <Text size="xs" muted>No local branch, so there are no changes to show.</Text>}
         {file ? <Diff repo={repo} branch={file.branch} path={file.path} /> : value?.map((item) => <Changes key={item.branch} value={item} isNamed={value.length > 1} />)}
@@ -575,6 +604,7 @@ function planPush(view: TicketView) {
 const devFacts = (merge: DevMerge): Fact[] => [devFact(merge), ...(merge.pipeline ? [pipelineFact(merge.pipeline.status)] : [])]
 
 function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey: string }) {
+  const { merge } = repo
   const checkout = describeCheckout(repo)
   const isWrong = isElsewhere(repo)
   const isOpen = read(openRepo) === repo.name
@@ -603,7 +633,12 @@ function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey
             <Facts facts={[...branchFacts(branch, now, repo.stage === null), ...(repo.devMerge?.branch === branch.name ? devFacts(repo.devMerge) : [])]} />
           </Stack>
         ))}
-        {isWrong ? (
+        {merge ? (
+          <MergeCard merge={merge} isBusy={read(isActing)} onRefresh={() => load()}
+            onOpen={() => actIn(repo.name, () => plugin.request('repo.openEditor', { repo: repo.name }), false)}
+            onFinish={() => finishMerge(ticketKey, repo.name, merge)} onCancel={() => cancelMerge(ticketKey, repo.name, merge)} />
+        ) : null}
+        {isWrong && (!merge || merge.isCommitted) ? (
           <Box direction="row" gap="sm" wrap><SwitchButtons repo={repo} ticketKey={ticketKey} /></Box>
         ) : null}
         {isOpen ? <RepoDetails repo={repo} hasBranch={hasBranch} ticketKey={ticketKey} /> : null}

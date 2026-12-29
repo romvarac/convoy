@@ -45,6 +45,15 @@ export type Pipeline = { status: string; url: string | null }
 /** `missing`: how many commits of `branch` the first target lacks. `pipeline` is that target's. */
 export type DevMerge = { branch: string; targets: DevBranch[]; missing: number; pipeline: Pipeline | null }
 
+/**
+ * A merge the person is resolving: of `from` into `into`, which is a dev branch, or `branch` itself when
+ * it gets the latest. `left`: files with conflicts.
+ */
+export type MergeView = { branch: string; into: string; from: string; left: string[]; isCommitted: boolean }
+
+/** `hasConflict`: nothing was merged, and the person can resolve it. */
+export type MergeAnswer = { message: string; hasConflict?: boolean }
+
 export type RepoView = {
   name: string
   ignored: boolean
@@ -59,6 +68,7 @@ export type RepoView = {
   branches: BranchView[]
   /** What can be merged to dev: `branch` into any of `targets`, the most recently used first. */
   devMerge: DevMerge | null
+  merge: MergeView | null
 }
 
 /** `added` and `removed` count lines, and are null for a binary file. */
@@ -133,9 +143,15 @@ declare module 'orca' {
     /** Pushes a ticket branch, never over commits that GitLab has and the repo does not. */
     'repo.push': { input: { key: string; repo: string; branch: string }; output: { message: string } }
     /** Merges the release branch into the checked-out branch, without pushing. A conflict changes nothing. */
-    'repo.getLatest': { input: { key: string; repo: string; branch: string }; output: { message: string } }
+    'repo.getLatest': { input: { key: string; repo: string; branch: string }; output: MergeAnswer }
     /** Merges the branch, as GitLab has it, into a dev branch and pushes that. Never touches the repo's files. */
-    'repo.mergeToDev': { input: { key: string; repo: string; branch: string; dev: string }; output: { message: string } }
+    'repo.mergeToDev': { input: { key: string; repo: string; branch: string; dev: string }; output: MergeAnswer }
+    /** Starts the merge that had conflicts and opens the editor. `dev`: null for getting the latest. */
+    'repo.resolve': { input: { key: string; repo: string; branch: string; dev: string | null }; output: { message: string } }
+    'repo.openEditor': { input: { repo: string }; output: { done: true } }
+    /** `into` and `branch` are those shown, so that no other merge is finished or dropped. */
+    'repo.finishMerge': { input: { key: string; repo: string; branch: string; into: string }; output: { message: string } }
+    'repo.cancelMerge': { input: { key: string; repo: string; branch: string; into: string }; output: { done: true } }
     'repo.openFile': { input: { repo: string; path: string }; output: { done: true } }
     'repo.openTerminal': { input: { repo: string }; output: { done: true } }
     'ticket.get': { input: { key: string }; output: TicketView }

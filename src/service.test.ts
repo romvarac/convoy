@@ -1,9 +1,10 @@
 /// <reference types="node" />
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { BRANCH, branchOf, conflicting, DEV, git } from './git.fixture'
 import { ticketKeys } from './keys'
 import { register } from './service'
 
@@ -21,7 +22,7 @@ function setup(branches: Record<string, string>, options: { workspaces?: string[
   }
   const calls: string[] = []
   const get = async (path: string) => { calls.push(path); return [] }
-  const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', devBranches: new Map([['shared', 'feature/APP-1']]), keys: ticketKeys(['APP']), ticketUrl: 'https://jira.example.com/browse/' }
+  const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', devBranches: new Map([['shared', 'feature/APP-1']]), keys: ticketKeys(['APP']), ticketUrl: 'https://jira.example.com/browse/', editor: 'no-such-editor' }
   const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, now: () => NOW }
   const host = mockHost({
     capabilities: ['workspace:read', 'workspace:write', 'terminal:send'],
@@ -181,4 +182,37 @@ test('asks GitLab for the pipeline of the dev branch that is offered first', asy
   const ticket = await (await s.start()).request('ticket.get', { key: 'APP-1' })
   assert.deepEqual(s.calls.filter((path) => path.includes('/commits/')), ['projects/g%2Fa/repository/commits/shop-dev'])
   assert.deepEqual(ticket.repos.map(({ devMerge }) => devMerge?.pipeline?.status), ['unknown', undefined])
+})
+test('offers a conflict to be resolved, opens the editor on it, and cancels it', async () => {
+  const s = setup({})
+  const made = conflicting()
+  git(made.path, ['fetch', '-q', 'origin'])
+  mkdirSync(s.config.root, { recursive: true })
+  const path = join(s.config.root, 'svc')
+  renameSync(made.path, path)
+  const opened = join(s.root, 'opened')
+  s.config.editor = join(s.root, 'editor')
+  writeFileSync(s.config.editor, `#!/bin/sh\nprintf %s "$1" > '${opened}'\n`)
+  chmodSync(s.config.editor, 0o755)
+  const worker = await s.start()
+  const input = { key: 'APP-179', repo: 'svc', branch: BRANCH }
+  const refused = await worker.request('repo.mergeToDev', { ...input, dev: DEV })
+  assert.equal(refused.hasConflict, true)
+  assert.match(refused.message, /^not merged: .* conflicts in mine\.txt/)
+  await assert.rejects(() => worker.request('repo.resolve', { ...input, dev: 'master' }), /not a dev branch/)
+  await worker.request('repo.resolve', { ...input, dev: DEV })
+  assert.equal(readFileSync(opened, 'utf8'), path)
+  const [repo] = (await worker.request('ticket.get', { key: 'APP-179' })).repos
+  assert.deepEqual(repo.merge, { branch: BRANCH, into: DEV, from: BRANCH, left: ['mine.txt'], isCommitted: false })
+  await assert.rejects(() => worker.request('repo.finishMerge', { ...input, into: BRANCH }), /not the merge that is under way/)
+  await worker.request('repo.cancelMerge', { ...input, into: DEV })
+  assert.equal(branchOf(path), BRANCH)
+  assert.equal(existsSync(join(path, '.git', 'MERGE_HEAD')), false)
+})
+test('says so when the merge started but the editor did not open', async () => {
+  const s = setup({})
+  mkdirSync(s.config.root, { recursive: true })
+  renameSync(conflicting().path, join(s.config.root, 'svc'))
+  const { message } = await (await s.start()).request('repo.resolve', { key: 'APP-179', repo: 'svc', branch: BRANCH, dev: null })
+  assert.equal(message, 'The merge has started, but no-such-editor was not found. Set "Editor command" for Convoy in Settings.')
 })

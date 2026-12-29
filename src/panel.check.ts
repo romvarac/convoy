@@ -1,6 +1,6 @@
 // `orca plugin check` renders the panel once per scenario.
 import { defineCheck } from 'orca/testing'
-import { EMPTY_RECORD, NOW, SAMPLE } from './fixture'
+import { EMPTY_RECORD, NOW, SAMPLE, sampleRepo } from './fixture'
 
 const settings = { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main' }
 
@@ -23,6 +23,11 @@ export default defineCheck({
     requests: { 'ticket.get': () => ({ ...SAMPLE, stage: null, needs: [], next: 'GitLab data incomplete',
       counts: { total: 2, code: 0, ci: 0, merged: 0, unknown: 2 }, problems: ['GitLab: Unauthenticated.'],
       repos: SAMPLE.repos.map((repo) => ({ ...repo, stage: null })) }) }
+  },
+  merging: {
+    settings, results: onBranch('feature/APP-179-x'),
+    requests: { 'ticket.get': () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { checkout: 'other-branch', currentBranch: 'feature/APP-179-dev',
+      merge: { branch: 'feature/APP-179-x', into: 'feature/APP-179-dev', from: 'feature/APP-179-x', left: ['src/cart.ts'], isCommitted: false } })] }) }
   },
   recorded: {
     settings, results: onBranch('feature/APP-179-x'),

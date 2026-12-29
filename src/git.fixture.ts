@@ -73,3 +73,9 @@ export function mergeable(file = 'theirs.txt') {
   const onOrigin = (branch: string) => git(join(root, 'origin.git'), ['rev-parse', branch])
   return { root, path, other, write, state, onOrigin }
 }
+/** As `mergeable`, with an address that git can reach and that also reads as a GitLab project. */
+export function conflicting() {
+  const made = mergeable('mine.txt')
+  git(made.path, ['remote', 'set-url', 'origin', `file://${join(made.root, 'origin.git')}`])
+  return made
+}

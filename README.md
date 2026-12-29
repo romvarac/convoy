@@ -20,7 +20,10 @@ Convoy changes a repo, or GitLab, only when you press one of these:
   ending in `dev` come first, and of these the most recently used one is offered
   first. It never creates a dev branch.
 
-A merge with conflicts changes nothing and names the files, for you to merge in the terminal.
+A merge with conflicts changes nothing and names the files. **Resolve in editor** then starts that merge in
+the repo itself and opens it in your editor. For a dev branch, the repo is on that branch until you press
+**Finish and push** or **Cancel merge**; both go back to the ticket branch. Finishing refuses while conflicts are left.
+
 These do not run the repo's git hooks. The merge order and ignored repos you set are
 kept in `~/.local/share/convoy/<ticket>.json`.
 
@@ -32,14 +35,14 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.5.0](https://github.com/romvarac/convoy/releases/tag/v0.5.0)
+Current version: [v0.6.0](https://github.com/romvarac/convoy/releases/tag/v0.6.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.5.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.6.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
-in the editor, and opens terminals for its **Terminal** button. So Orca
+in the editor, starts the editor command you set, and opens terminals for its **Terminal** button. So Orca
 first lists that access and prints the same command with `--approve` added. Run that one to install.
 
 Then fill in Settings → Plugins → Convoy:
@@ -51,6 +54,7 @@ Then fill in Settings → Plugins → Convoy:
 | GitLab host | `gitlab.example.com` | `gitlab.com` |
 | Release branch | `master` | `main` |
 | Dev branch per repo | `web-app: develop, api: feature/deploy-test` | none, optional |
+| Editor command | `cursor` | `code` |
 | Ticket page address | `https://example.atlassian.net/browse/` | none, optional |
 
 ## How it decides
@@ -84,6 +88,7 @@ npm run check    # types, then draws the sample states in src/panel.check.ts
 | File | Holds |
 |---|---|
 | `src/rules.ts` | Stage, "Needs you" and "Next" rules. No I/O |
+| `src/resolve.ts`, `src/merge.tsx` | Merges you resolve in your editor, and their card |
 | `src/git.ts`, `src/gitlab.ts`, `src/record.ts` | Reading repos, merge requests and ticket files |
 | `src/config.ts`, `src/service.ts`, `src/worker.ts` | Settings, and what the panel can ask for |
 | `src/panel.tsx`, `src/describe.ts` | The panel |

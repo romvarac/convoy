@@ -5,7 +5,7 @@ const GOOD = { reposFolder: '~/code', gitlabHost: 'gitlab.example.com', ticketPr
 
 test('reads the settings, with ~ as the home folder', () => {
   const { keys, ...rest } = parseConfig(GOOD, '/Users/me')
-  assert.deepEqual(rest, { root: '/Users/me/code', host: 'gitlab.example.com', releaseBranch: 'main', ticketUrl: null, devBranches: new Map() })
+  assert.deepEqual(rest, { root: '/Users/me/code', host: 'gitlab.example.com', releaseBranch: 'main', ticketUrl: null, devBranches: new Map(), editor: 'code' })
   assert.deepEqual(keys.findIn('OPS-1 app-2'), ['OPS-1', 'APP-2'])
 })
 test('keeps an absolute folder as it is', () => {
@@ -48,4 +48,10 @@ test('asks for a dev branch setting that is not a list of repos and branches', (
   for (const devBranches of ['develop', 'web-app: -x', 'web-app:', 'web-app: a b', 'web-app: main']) {
     assert.deepEqual(settingProblems({ ...GOOD, devBranches }).map((p) => p.title), ['Dev branch per repo'])
   }
+})
+test('reads the editor as one program without options', () => {
+  const editorOf = (editorCommand: string) => parseConfig({ ...GOOD, editorCommand }, '/h').editor
+  assert.equal(editorOf(' cursor '), 'cursor')
+  assert.equal(editorOf('/Applications/My Editor.app/bin/edit'), '/Applications/My Editor.app/bin/edit')
+  for (const bad of ['-x', 'code --wait', 'code; ls', '../code']) assert.throws(() => editorOf(bad), /Editor command/)
 })

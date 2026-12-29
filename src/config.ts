@@ -2,7 +2,7 @@
 import { ticketKeys, type TicketKeys } from './keys'
 
 /** `devBranches`: by repo name, where the dev branch cannot be told from its name. */
-export type Config = { root: string; host: string; releaseBranch: string; keys: TicketKeys; ticketUrl: string | null; devBranches: Map<string, string> }
+export type Config = { root: string; host: string; releaseBranch: string; keys: TicketKeys; ticketUrl: string | null; devBranches: Map<string, string>; editor: string }
 
 /** Named as in Settings, with a hint on what to enter. */
 export type SettingProblem = { title: string; hint: string }
@@ -41,6 +41,11 @@ const SETTINGS: Record<string, SettingProblem & { isValid(value: unknown, settin
     isValid: (value, { releaseBranch }) => devBranchesIn(value).every(([repo, branch, ...more]) =>
       /^[\w.-]+$/.test(repo) && BRANCH.test(branch ?? '') && more.length === 0 && branch !== textOf(releaseBranch))
   },
+  editorCommand: {
+    title: 'Editor command',
+    hint: 'empty for code, or one program without options, such as cursor',
+    isValid: (value) => /^$|^\w[\w.-]*$|^\/[\w./ -]+$/.test(textOf(value))
+  },
   ticketUrl: {
     title: 'Ticket page address',
     hint: 'empty, or an address that starts with https:// and ends where the ticket key goes',
@@ -63,6 +68,7 @@ export function parseConfig(settings: Record<string, unknown>, home: string): Co
     releaseBranch: textOf(settings.releaseBranch),
     keys: ticketKeys(prefixesIn(settings.ticketPrefixes)),
     ticketUrl: textOf(settings.ticketUrl) || null,
-    devBranches: new Map(devBranchesIn(settings.devBranches).map(([repo, branch]) => [repo, branch]))
+    devBranches: new Map(devBranchesIn(settings.devBranches).map(([repo, branch]) => [repo, branch])),
+    editor: textOf(settings.editorCommand) || 'code'
   }
 }

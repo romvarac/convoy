@@ -1,6 +1,6 @@
 // Turns what git and GitLab said into what the panel shows. No I/O here.
 import type { TicketKeys } from './keys'
-import type { BranchView, MrView, NeedView, Pipeline, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView, DevBranch } from './protocol'
+import type { BranchView, MrView, MergeView, NeedView, Pipeline, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView, DevBranch } from './protocol'
 
 export const STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000
 
@@ -68,6 +68,8 @@ export type TicketInput = {
   projectFailures: Record<string, string>
   /** Of the dev branch each project offers first, by GitLab path. */
   devPipelines: Record<string, Pipeline>
+  /** Under way in the repos, by GitLab path. */
+  merges: Record<string, MergeView>
   record: TicketRecord
   problems: string[]
 }
@@ -188,7 +190,8 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
     lastCommitUncertain: branches.some((branch) => branch.sync?.kind === 'fetch-needed'),
     stalled: !isMerged && lastCommitAt !== null && input.now - lastCommitAt > STALLED_AFTER_MS,
     branches,
-    devMerge: git && !isMerged ? devMergeOf(git, input.devPipelines) : null
+    devMerge: git && !isMerged ? devMergeOf(git, input.devPipelines) : null,
+    merge: input.merges[project] ?? null
   }
 
   const needs: Need[] = []

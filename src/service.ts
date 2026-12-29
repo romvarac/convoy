@@ -3,11 +3,13 @@ import { realpath } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, pushBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
+import { openEditor } from './exec'
+import { ConflictError, fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, pushBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 import { readMrs, readPipeline, type Get } from './gitlab'
 import type { Config } from './config'
 import type { TicketKeys } from './keys'
-import { LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
+import { type MergeAnswer, LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
+import { cancelMerge, finishMerge, readMerge, startMerge } from './resolve'
 import { loadRecord, saveRecord } from './record'
 import { buildTicket, STALLED_AFTER_MS } from './rules'
 
@@ -81,10 +83,14 @@ export async function getTicket({ loadConfig, records, getFrom, now }: Deps, tex
   const { root, host, releaseBranch, keys, ticketUrl } = config
   const key = requireKey(keys, text)
   const [{ found, problems }, { record, problem }] = await Promise.all([
-    readAll(root, (path) => readRepo(path, key, config)),
+    readAll(root, async (path) => {
+      const repo = await readRepo(path, key, config)
+      return { repo, merge: await readMerge(path, repo, releaseBranch) }
+    }),
     loadRecord(records, key)
   ])
-  const repos = found.map(({ value }) => value)
+  const repos = found.map(({ value }) => value.repo)
+  const merges = Object.fromEntries(found.flatMap(({ value: { repo, merge } }) => (merge ? [[repo.project, merge]] : [])))
   const localBranches = repos.flatMap((repo) =>
     repo.branches.map((branch) => ({ project: repo.project, branch: branch.name }))
   )
@@ -94,7 +100,7 @@ export async function getTicket({ loadConfig, records, getFrom, now }: Deps, tex
     Promise.all(repos.filter(({ branches, devBranches }) => branches.length > 0 && devBranches.length > 0)
       .map(async ({ project, devBranches: [dev] }) => [project, await readPipeline(get, host, project, dev.name)] as const))
   ])
-  return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, releaseBranch, now: now(), repos, ...result, devPipelines: Object.fromEntries(pipelines), record, problems: problem ? [...problems, problem] : problems })
+  return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, releaseBranch, now: now(), repos, ...result, devPipelines: Object.fromEntries(pipelines), merges, record, problems: problem ? [...problems, problem] : problems })
 }
 
 /** At once: GitLab's SSH server may drop connections when many are opened together. */
@@ -183,6 +189,20 @@ async function requireOwnBranch(config: Config, input: { key: string; repo: stri
 
 const DONE = { done: true } as const
 
+/** A conflict is an answer rather than a failure, as the person can go on from it. */
+const orConflict = (work: Promise<string>): Promise<MergeAnswer> => work.then((message) => ({ message }), (error) => {
+  if (error instanceof ConflictError) return { message: error.message, hasConflict: true }
+  throw error
+})
+
+/** The merge the person sees, unless the repo has moved on since. */
+async function requireMerge(config: Config, { key, repo, branch, into }: { key: string; repo: string; branch: string; into: string }) {
+  const path = await findRepo(config, repo)
+  const merge = await readMerge(path, await readRepo(path, requireKey(config.keys, key), config), config.releaseBranch)
+  if (merge?.branch !== branch || merge.into !== into) throw new Error(`that is not the merge that is under way in ${repo}`)
+  return { path, merge }
+}
+
 export function register(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('tickets.list', () => listTickets(deps))
   orca.panels.handle('ticket.get', ({ key }) => getTicket(deps, key))
@@ -210,12 +230,39 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
   })
   orca.panels.handle('repo.getLatest', async (input) => {
     const config = await deps.loadConfig()
-    return { message: await getLatest(await requireBranch(config, input), input.branch, config.releaseBranch) }
+    return orConflict(getLatest(await requireBranch(config, input), input.branch, config.releaseBranch))
   })
   orca.panels.handle('repo.mergeToDev', async (input) => {
     const { path, devBranches } = await requireOwnBranch(await deps.loadConfig(), input)
     if (!devBranches.some(({ name }) => name === input.dev)) throw new Error(`${input.dev} is not a dev branch of ${input.repo}`)
-    return { message: await mergeToDev(path, input.branch, input.dev) }
+    return orConflict(mergeToDev(path, input.branch, input.dev))
+  })
+  orca.panels.handle('repo.resolve', async ({ dev, ...input }) => {
+    const config = await deps.loadConfig()
+    const { path, devBranches } = await requireOwnBranch(config, input)
+    if (dev !== null && !devBranches.some(({ name }) => name === dev)) throw new Error(`${dev} is not a dev branch of ${input.repo}`)
+    const { branch } = input
+    await startMerge(path, dev === null ? { branch, into: branch, from: config.releaseBranch } : { branch, into: dev, from: branch })
+    try {
+      await openEditor(config.editor, path)
+    } catch (error) {
+      return { message: `The merge has started, but ${(error as Error).message}` }
+    }
+    return { message: `The merge has started. Resolve the conflicts in ${basename(config.editor)}, then finish it here.` }
+  })
+  orca.panels.handle('repo.openEditor', async ({ repo }) => {
+    const config = await deps.loadConfig()
+    await openEditor(config.editor, await findRepo(config, repo))
+    return DONE
+  })
+  orca.panels.handle('repo.finishMerge', async (input) => {
+    const { path, merge } = await requireMerge(await deps.loadConfig(), input)
+    return { message: await finishMerge(path, merge) }
+  })
+  orca.panels.handle('repo.cancelMerge', async (input) => {
+    const { path, merge } = await requireMerge(await deps.loadConfig(), input)
+    await cancelMerge(path, merge)
+    return DONE
   })
   orca.panels.handle('repo.openFile', async ({ repo, path }) => {
     await openFile(orca, await deps.loadConfig(), repo, path)

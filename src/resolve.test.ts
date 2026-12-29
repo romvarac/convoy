@@ -1,0 +1,147 @@
+/// <reference types="node" />
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { assert, test } from 'orca/testing'
+import { readRepo } from './git'
+import { BRANCH, branchOf, commit, conflicting, DEV, git, OPTIONS } from './git.fixture'
+import { cancelMerge, finishMerge, readMerge, startMerge } from './resolve'
+
+const TO_DEV = { branch: BRANCH, into: DEV, from: BRANCH }
+const LATEST = { branch: BRANCH, into: BRANCH, from: 'master' }
+const stateOf = async (path: string) => readMerge(path, await readRepo(path, 'APP-179', OPTIONS), 'master')
+const finish = async (path: string) => {
+  const merge = await stateOf(path)
+  assert.ok(merge)
+  return finishMerge(path, merge)
+}
+const cancel = async (path: string) => {
+  const merge = await stateOf(path)
+  assert.ok(merge)
+  return cancelMerge(path, merge)
+}
+
+test('starts a merge to dev with the conflict left in the files, and pushes nothing', async () => {
+  const { path, onOrigin } = conflicting()
+  const before = onOrigin(DEV)
+  await startMerge(path, TO_DEV)
+  assert.equal(branchOf(path), DEV)
+  assert.match(readFileSync(join(path, 'mine.txt'), 'utf8'), /^<<<<<<< /)
+  assert.deepEqual(await stateOf(path), { ...TO_DEV, left: ['mine.txt'], isCommitted: false })
+  assert.equal(onOrigin(DEV), before)
+})
+test('finishes a merge to dev once the marks are gone, pushes it and goes back to the ticket branch', async () => {
+  const { path, onOrigin } = conflicting()
+  const [dev, ticket] = [onOrigin(DEV), onOrigin(BRANCH)]
+  await startMerge(path, TO_DEV)
+  await assert.rejects(finish(path), /^Error: not finished: 1 file still has conflicts: mine\.txt/)
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  assert.deepEqual((await stateOf(path))?.left, [])
+  assert.equal(await finish(path), `Merged into ${DEV} and pushed.`)
+  assert.equal(git(path, ['log', '-1', '--format=%P %s', `origin/${DEV}`]), `${dev} ${ticket} Merge branch '${BRANCH}' into ${DEV}`)
+  assert.equal(onOrigin(DEV), git(path, ['rev-parse', `origin/${DEV}`]))
+  assert.equal(git(path, ['show', `origin/${DEV}:mine.txt`]), 'both')
+  assert.deepEqual([branchOf(path), git(path, ['status', '--porcelain']), readFileSync(join(path, 'mine.txt'), 'utf8')], [BRANCH, '', 'mine'])
+  assert.equal(await stateOf(path), null)
+})
+test('finishes a merge that was committed in the editor', async () => {
+  const { path } = conflicting()
+  await startMerge(path, TO_DEV)
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  git(path, ['commit', '-q', '-a', '--no-edit'])
+  assert.deepEqual(await stateOf(path), { ...TO_DEV, left: [], isCommitted: true })
+  await assert.rejects(cancel(path), /already committed/)
+  assert.equal(await finish(path), `Merged into ${DEV} and pushed.`)
+  assert.equal(branchOf(path), BRANCH)
+})
+test('takes in what teammates pushed to dev while the conflict was being resolved', async () => {
+  const { path, other, write } = conflicting()
+  await startMerge(path, TO_DEV)
+  write(other, 'later.txt', 'later')
+  commit(other, 'later on dev')
+  git(other, ['push', '-q', 'origin', DEV])
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  await finish(path)
+  assert.deepEqual(['mine.txt', 'later.txt'].map((file) => git(path, ['show', `origin/${DEV}:${file}`])), ['both', 'later'])
+})
+test('cancelling a merge to dev goes back to the ticket branch as it was', async () => {
+  const { path, state, onOrigin } = conflicting()
+  const before = [state(), onOrigin(DEV)]
+  await startMerge(path, TO_DEV)
+  writeFileSync(join(path, 'mine.txt'), 'half done')
+  await cancel(path)
+  assert.deepEqual([state(), onOrigin(DEV)], before)
+  assert.equal(existsSync(join(path, '.git', 'MERGE_HEAD')), false)
+})
+test('gets the latest with a conflict resolved by hand, and pushes nothing', async () => {
+  const { path, onOrigin } = conflicting()
+  const before = onOrigin(BRANCH)
+  await startMerge(path, LATEST)
+  assert.deepEqual(await stateOf(path), { ...LATEST, left: ['mine.txt'], isCommitted: false })
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  assert.equal(await finish(path), 'Merged master. Not pushed yet.')
+  assert.equal(git(path, ['log', '-1', '--format=%s']), `Merge branch 'master' into ${BRANCH}`)
+  assert.equal(onOrigin(BRANCH), before)
+})
+test('a deleted file that the other side changed counts as left until it is staged', async () => {
+  const { path, other, write } = conflicting()
+  git(path, ['fetch', '-q', 'origin'])
+  git(path, ['reset', '-q', '--hard', `origin/${DEV}`])
+  git(path, ['rm', '-q', 'mine.txt'])
+  commit(path, 'drops mine.txt')
+  git(path, ['push', '-q', '--force', 'origin', BRANCH])
+  write(other, 'mine.txt', 'changed on dev')
+  commit(other, 'changes mine.txt')
+  git(other, ['push', '-q', 'origin', DEV])
+  await startMerge(path, TO_DEV)
+  assert.deepEqual((await stateOf(path))?.left, ['mine.txt'])
+  git(path, ['rm', '-q', 'mine.txt'])
+  assert.deepEqual((await stateOf(path))?.left, [])
+})
+test('does not finish with conflict marks that were staged, or with new files', async () => {
+  const { path, onOrigin } = conflicting()
+  const before = onOrigin(DEV)
+  await startMerge(path, TO_DEV)
+  writeFileSync(join(path, 'notes.txt'), 'mine')
+  git(path, ['add', 'mine.txt'])
+  await assert.rejects(finish(path), /^Error: not finished: notes\.txt is new/)
+  git(path, ['add', 'notes.txt'])
+  await assert.rejects(finish(path), /^Error: not finished: conflict marks are left in mine\.txt/)
+  assert.equal(onOrigin(DEV), before)
+})
+test('does not start over uncommitted files, or over a dev branch with commits of its own', async () => {
+  const { path, state } = conflicting()
+  writeFileSync(join(path, 'mine.txt'), 'edited')
+  const before = state()
+  await assert.rejects(startMerge(path, TO_DEV), /uncommitted files/)
+  await assert.rejects(startMerge(path, LATEST), /uncommitted files/)
+  assert.deepEqual(state(), before)
+  git(path, ['checkout', '-q', '--', 'mine.txt'])
+  git(path, ['fetch', '-q', 'origin'])
+  git(path, ['checkout', '-q', '-b', DEV, `origin/${DEV}`])
+  commit(path, 'only here')
+  git(path, ['checkout', '-q', BRANCH])
+  const clean = state()
+  await assert.rejects(startMerge(path, TO_DEV), /has 1 commit that GitLab does not have/)
+  assert.deepEqual(state(), clean)
+})
+test('does not replace an ignored file, and goes back to the ticket branch', async () => {
+  const { path, other, write, state } = conflicting()
+  git(other, ['checkout', '-q', BRANCH])
+  git(other, ['pull', '-q', '--ff-only', 'origin', BRANCH])
+  write(other, 'local.conf', 'theirs')
+  commit(other, 'adds local.conf')
+  git(other, ['push', '-q', 'origin', BRANCH])
+  writeFileSync(join(path, '.git', 'info', 'exclude'), 'local.conf\n')
+  writeFileSync(join(path, 'local.conf'), 'my secret')
+  const before = state()
+  await assert.rejects(startMerge(path, TO_DEV), /^Error: not started: .*local\.conf/)
+  assert.deepEqual(state(), before)
+  assert.equal(readFileSync(join(path, 'local.conf'), 'utf8'), 'my secret')
+})
+test('sees no merge of the ticket when there is none', async () => {
+  const { path } = conflicting()
+  assert.equal(await stateOf(path), null)
+  git(path, ['fetch', '-q', 'origin'])
+  git(path, ['checkout', '-q', '-b', DEV, `origin/${DEV}`])
+  assert.equal(await stateOf(path), null)
+})

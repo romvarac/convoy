@@ -24,7 +24,7 @@ function mr(name: string, over: Partial<Mr> = {}): Mr {
 }
 function build(over: Partial<TicketInput>) {
   return buildTicket({
-    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, releaseBranch: 'master', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {}, devPipelines: {},
+    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, releaseBranch: 'master', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {}, devPipelines: {}, merges: {},
     record: { mergeOrder: [], ignoreRepos: [] }, problems: [], ...over
   })
 }
@@ -300,4 +300,8 @@ test('gives the pipeline of the dev branch to the repo of that project', () => {
   const pipeline = { status: 'running', url: 'https://gitlab.example.com/p/1' }
   const t = build({ repos: ['a', 'b'].map((name) => repo(name, { devBranches: [{ name: 'shop-dev', lastCommitAt: NOW }] })), devPipelines: { 'g/b': pipeline } })
   assert.deepEqual(t.repos.map(({ devMerge }) => devMerge?.pipeline), [null, pipeline])
+})
+test('gives a merge under way to the repo of that project', () => {
+  const merge = { branch: 'x', into: 'shop-dev', from: 'x', left: ['a.go'], isCommitted: false }
+  assert.deepEqual(build({ repos: [repo('a'), repo('b')], merges: { 'g/b': merge } }).repos.map((item) => item.merge), [null, merge])
 })

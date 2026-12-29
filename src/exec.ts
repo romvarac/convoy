@@ -1,11 +1,12 @@
 /// <reference types="node" />
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 
 const TIMEOUT_MS = 20_000
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 // Orca started from the Dock does not have Homebrew on its PATH.
 const TOOL_FOLDERS = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
 const REASON_MAX_LENGTH = 200
+const searchPath = () => `${process.env.PATH ?? ''}:${TOOL_FOLDERS}`
 
 /** What a tool that failed had printed: some answer through their exit code. */
 export class ToolError extends Error {
@@ -18,7 +19,7 @@ export class ToolError extends Error {
 export function run(tool: 'git' | 'glab', args: string[], cwd?: string, timeoutMs = TIMEOUT_MS): Promise<string> {
   const env = {
     ...process.env,
-    PATH: `${process.env.PATH ?? ''}:${TOOL_FOLDERS}`,
+    PATH: searchPath(),
     // Keeps `git status` from writing the index, so reading a repo changes nothing in it.
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
@@ -45,4 +46,24 @@ function reasonOf(tool: string, error: Error & { code?: unknown; killed?: boolea
   const lines = stderr.split('\n').map((line) => line.replace(/^remote:/, '').trim())
     .filter((line) => line && line !== 'ERROR' && !/^(=+$|To )/.test(line))
   return (lines[0] ?? error.message).slice(0, REASON_MAX_LENGTH)
+}
+
+const EDITOR_START_MS = 5_000
+
+/** Opens a folder in the person's editor. One that keeps running is left alone, as it may be the editor itself. */
+export function openEditor(editor: string, folder: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(editor, [folder], { env: { ...process.env, PATH: searchPath() }, detached: true, stdio: 'ignore' })
+    const timer = setTimeout(resolve, EDITOR_START_MS)
+    child.once('error', (cause) => {
+      clearTimeout(timer)
+      reject(new Error(`${editor} was not found. Set "Editor command" for Convoy in Settings.`, { cause }))
+    })
+    child.once('exit', (code) => {
+      clearTimeout(timer)
+      if (code === 0) resolve()
+      else reject(new Error(`${editor} could not open the folder`))
+    })
+    child.unref()
+  })
 }
