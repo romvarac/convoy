@@ -9,6 +9,15 @@ const LIST: TicketListItem[] = [{ key: 'APP-179', name: '', status: null, repoCo
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
+/** The panel's timers, which a test sets off itself. Orca's test kit keeps the functions it finds first. */
+const timers = new Map<unknown, () => void>()
+globalThis.setInterval = ((run: () => void) => { const id = {}; timers.set(id, run); return id }) as unknown as typeof setInterval
+globalThis.clearInterval = ((id: unknown) => { timers.delete(id) }) as typeof clearInterval
+const halfMinute = (view: { settled(): Promise<void> }) => {
+  timers.forEach((run) => run())
+  return view.settled()
+}
+
 function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; doneCount?: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
@@ -34,7 +43,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
         return { branches: [SAMPLE_CHANGES] }
       },
       'repo.diff': ({ path }) => ({ diff: `@@ diff of ${path}`, isCut: path.endsWith('service.go') }),
-      'repo.switch': async (input) => { await options.hold; return act('switch', input) },
+      'repo.switch': async (input) => { await options.hold; if (input.repo === options.failFor) throw new Error('not switched: a.go is in the way'); return act('switch', input) },
       'repo.pull': (input) => act('pull', input),
       'repo.getLatest': async (input) => { await options.hold; act('getLatest', input); if (options.conflict) return { message: 'not merged: main conflicts in a.go', hasConflict: true }; if (input.repo === options.failFor) throw new Error('not merged: main conflicts in a.go'); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
       'repo.mergeToDev': (input) => { act('mergeToDev', input); if (options.conflict) return { message: 'not merged: conflicts in a.go', hasConflict: true }; return { message: 'Merged into feature/APP-179-dev and pushed.' } },
@@ -284,7 +293,7 @@ test('switches a repo to the ticket branch, then reads the ticket again', async 
 test('offers no switch for a repo that is on its branch', async () => {
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('web-app')] }) }).view
   await view.press({ text: 'web-app', type: 'Button' })
-  assert.equal(view.find({ text: /^Switch/ }), null)
+  assert.equal(view.find({ text: /^Switch to/ }), null)
   assert.equal(view.find({ text: 'Pull' }), null)
   await view.unmount()
 })
@@ -383,7 +392,7 @@ test('offers the other ticket branch of an open repo that is on one of them', as
   const two = sampleRepo('two', { branches: [first, { ...first, name: 'feature/APP-179-dev', mrs: [] }] })
   const s = start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [two] }) })
   const view = await s.view
-  assert.equal(view.find({ text: /^Switch/ }), null)
+  assert.equal(view.find({ text: /^Switch to/ }), null)
   await view.press({ text: 'two', type: 'Button' })
   await view.press({ text: 'Switch to APP-179-dev' })
   assert.deepEqual(s.acts, [['switch', { key: 'APP-179', repo: 'two', branch: 'feature/APP-179-dev' }]])
@@ -702,4 +711,92 @@ test('says how many finished tickets the list leaves out', async () => {
   const none = await start({ branch: 'master', list: { tickets: [], doneCount: 1 } }).view
   assert.ok(none.find({ label: 'No open tickets' }) ?? none.find({ text: /No open tickets/ }))
   await none.unmount()
+})
+const mixed = () => {
+  const away = { currentBranch: 'main', checkout: 'other-branch' as const }
+  const [branch] = sampleRepo('x').branches
+  return { ...SAMPLE, repos: [sampleRepo('here'), sampleRepo('one', away), sampleRepo('two', away), sampleRepo('edited', { ...away, dirty: true }),
+    sampleRepo('several', { ...away, branches: [branch, { ...branch, name: 'feature/APP-179-y' }] }),
+    sampleRepo('with-dev', { ...away, branches: [branch, { ...branch, name: DEV, isDev: true }] }),
+    sampleRepo('done', { ...away, stage: 'merged' }), sampleRepo('hidden', { ...away, ignored: true })] }
+}
+test('switches every repo to the ticket after a second press, and says how each went', async () => {
+  const s = start({ branch: BRANCH, ticket: mixed, failFor: 'two' })
+  const view = await s.view
+  await view.press({ text: 'Switch all' })
+  assert.deepEqual(s.acts, [])
+  assert.ok(view.find({ label: 'Switch 3 repos to this ticket?' }))
+  assert.ok(view.find({ text: 'Left out, as they have uncommitted files or several ticket branches: edited, several' }))
+  await view.press({ text: 'Switch 3 repos' })
+  assert.deepEqual(s.acts, [['switch', { key: 'APP-179', repo: 'one', branch: BRANCH }], ['switch', { key: 'APP-179', repo: 'with-dev', branch: BRANCH }]])
+  assert.ok(view.find({ label: '2 of 3 repos on this ticket' }))
+  assert.ok(view.find({ text: 'one: On APP-179-x' }))
+  assert.ok(view.find({ text: 'two: not switched: a.go is in the way' }))
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('has no repos to switch when all are on the ticket', async () => {
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) }).view
+  assert.equal(view.find({ text: 'Switch all' })?.props.disabled, true)
+  await view.unmount()
+})
+const withCi = (ci: string) => {
+  const [branch] = sampleRepo('x').branches
+  return { ...SAMPLE, repos: [sampleRepo('one', { branches: [{ ...branch, mrs: [{ ...branch.mrs[0], ci }] }] })] }
+}
+test('reads a ticket again by itself while its CI runs, and stops once it is done', async () => {
+  let ci = 'running'
+  const s = start({ branch: BRANCH, ticket: () => withCi(ci) })
+  const view = await s.view
+  assert.ok(view.find({ text: /Refreshes by itself while CI runs/ }))
+  assert.equal(s.asked.length, 1)
+  await halfMinute(view)
+  assert.equal(s.asked.length, 2)
+  ci = 'success'
+  await halfMinute(view)
+  assert.equal(s.asked.length, 3)
+  assert.equal(view.find({ text: /Refreshes by itself/ }), null)
+  await halfMinute(view)
+  assert.equal(s.asked.length, 3)
+  await view.unmount()
+})
+test('does not read by itself while the panel is hidden or the list is open', async () => {
+  const s = start({ branch: BRANCH, ticket: () => withCi('running') })
+  const view = await s.view
+  await view.setVisible(false)
+  await halfMinute(view)
+  assert.equal(s.asked.length, 1)
+  await view.setVisible(true)
+  await view.press({ text: 'All tickets' })
+  await halfMinute(view)
+  assert.equal(s.asked.length, 1)
+  await view.unmount()
+  assert.equal(timers.size, 0)
+})
+test('keeps what the person reads in an open repo when it refreshes by itself', async () => {
+  const s = start({ branch: BRANCH, ticket: () => withCi('running'), actError: 'not merged: main is protected' })
+  const view = await s.view
+  await view.press({ text: 'one', type: 'Button' })
+  await view.press({ text: 'Get latest' })
+  await halfMinute(view)
+  assert.equal(s.asked.length, 2)
+  assert.ok(view.find({ text: 'not merged: main is protected' }))
+  await view.unmount()
+})
+test('looks for the new pipeline for a while after a push', async () => {
+  const s = start({ branch: BRANCH, ticket: withPushes })
+  const view = await s.view
+  await halfMinute(view)
+  assert.equal(s.asked.length, 1)
+  await view.press({ text: 'Push all' })
+  await view.press({ text: 'Push 2 repos' })
+  assert.equal(s.asked.length, 2)
+  await halfMinute(view)
+  assert.equal(s.asked.length, 3)
+  // Another ticket was not pushed.
+  await view.press({ text: 'All tickets' })
+  await view.press({ label: 'OPS-33 · sales reports' })
+  await halfMinute(view)
+  assert.equal(s.asked.length, 4)
+  await view.unmount()
 })

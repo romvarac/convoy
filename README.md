@@ -7,6 +7,7 @@ Convoy changes a repo, or GitLab, only when you press one of these:
 
 - **Fetch** updates what git knows of GitLab (`origin/*`) in the ticket's repos.
 - **Switch** checks out a branch of the ticket. It refuses when the repo has uncommitted files.
+  **Switch all** does this in every repo that is on another branch, after you confirm.
 - **Pull** fetches, then moves the branch forward. It refuses when the branch has commits GitLab does not
   have, or when it would overwrite a file that is uncommitted or ignored by git.
 - **Get latest** fetches, then merges the release branch into the checked-out ticket branch. It pushes
@@ -36,10 +37,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.7.0](https://github.com/romvarac/convoy/releases/tag/v0.7.0)
+Current version: [v0.8.0](https://github.com/romvarac/convoy/releases/tag/v0.8.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.7.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -76,6 +77,9 @@ Then fill in Settings → Plugins → Convoy:
 - **Finished tickets** are left out of the list when `acli` is installed and the ticket page address is that of
   Jira Cloud (`https://….atlassian.net/browse/`). Finished is any status Jira counts as done. Convoy only reads Jira.
 - **The ticket list** names a ticket after the words that follow the key in most of its branch names, and has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.
+- **Next** names the first thing to do: finish a merge, fix what needs you, wait for CI, merge to dev, then get the
+  MRs merged.
+- **While CI runs**, and for 3 minutes after a push, an open ticket is read again every 30 seconds if you can see it.
 - **Stalled** means no commit for more than 3 days.
 - **`?`** means GitLab could not be read or has not decided yet. It is never shown as "no MR".
 
@@ -92,6 +96,8 @@ npm run check    # types, then draws the sample states in src/panel.check.ts
 |---|---|
 | `src/rules.ts` | Stage, "Needs you" and "Next" rules. No I/O |
 | `src/resolve.ts`, `src/merge.tsx` | Merges you resolve in your editor, and their card |
-| `src/git.ts`, `src/gitlab.ts`, `src/record.ts` | Reading repos, merge requests and ticket files |
+| `src/git.ts`, `src/gitlab.ts`, `src/jira.ts`, `src/record.ts` | Reading repos, merge requests, Jira and ticket files |
+| `src/git-merge.ts` | Switching, merging and pushing |
 | `src/config.ts`, `src/service.ts`, `src/worker.ts` | Settings, and what the panel can ask for |
-| `src/panel.tsx`, `src/describe.ts` | The panel |
+| `src/panel.tsx`, `src/repo.tsx`, `src/for-all.tsx`, `src/parts.tsx` | The panel: ticket, repo card, actions on all repos, small pieces |
+| `src/state.ts`, `src/describe.ts` | What the panel shows and starts, and its words and colours |

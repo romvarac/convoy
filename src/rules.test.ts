@@ -305,3 +305,23 @@ test('gives a merge under way to the repo of that project', () => {
   const merge = { branch: 'x', into: 'shop-dev', from: 'x', left: ['a.go'], isCommitted: false }
   assert.deepEqual(build({ repos: [repo('a'), repo('b')], merges: { 'g/b': merge } }).repos.map((item) => item.merge), [null, merge])
 })
+test('next names a merge under way before anything else', () => {
+  const merge = { branch: 'x', into: 'shop-dev', from: 'x', left: ['a.go'], isCommitted: false }
+  const t = build({ repos: [repo('a'), repo('b')], merges: { 'g/b': merge } })
+  assert.equal(t.next, 'Finish the merge in b')
+})
+test('next asks for a merge to dev once nothing is broken and CI is done', () => {
+  const devBranches = [{ name: 'shop-dev', lastCommitAt: NOW }]
+  const [branch] = repo('c').branches
+  const level = { devBranches, branches: [{ ...branch, notInDev: 0 }] }
+  const mrs = [mr('a'), mr('b'), mr('c')]
+  const next = (over: Partial<TicketInput>) => build({ repos: [repo('a', { devBranches }), repo('b', { devBranches }), repo('c', level)], mrs, ...over }).next
+  assert.equal(next({}), 'Merge 2 repos to dev')
+  assert.equal(next({ repos: [repo('a')], mrs: [mr('a')] }), 'Get 1 MR reviewed and merged; merge order not set')
+  assert.equal(next({ record: { mergeOrder: [], ignoreRepos: ['a'] } }), 'Merge 1 repo to dev')
+  assert.equal(next({ mrs: [mr('a', { ci: 'running' }), mr('b'), mr('c')] }), 'Wait for CI in 1 repo')
+  assert.equal(next({ mrs: [mr('a', { ci: 'failed' }), mr('b'), mr('c')] }), 'Fix 1 item below')
+})
+test('says which repos have uncommitted files', () => {
+  assert.deepEqual(build({ repos: [repo('a', { dirty: true }), repo('b')] }).repos.map(({ dirty }) => dirty), [true, false])
+})

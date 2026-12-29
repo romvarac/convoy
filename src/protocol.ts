@@ -59,6 +59,8 @@ export type RepoView = {
   ignored: boolean
   checkout: 'ok' | 'other-branch' | 'no-local-branch' | 'not-cloned'
   currentBranch: string | null
+  /** Has uncommitted files. */
+  dirty: boolean
   /** Null when GitLab could not be read for this repo. */
   stage: Stage | null
   lastCommitAt: number | null

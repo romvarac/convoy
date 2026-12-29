@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { branchFacts, describeCheckout, devFact, pipelineFact, stageTone, worstTone, type Fact } from './describe'
+import { branchFacts, describeCheckout, devFact, isCiRunning, pipelineFact, stageTone, worstTone, type Fact } from './describe'
 import { NOW, sampleRepo } from './fixture'
 
 const describeBranch = (...input: Parameters<typeof branchFacts>) => branchFacts(...input).map(({ text }) => text).join(' · ')
@@ -83,4 +83,13 @@ test('picks the most urgent colour of several facts', () => {
   assert.equal(worst('success', 'warning', 'danger', undefined), 'danger')
   assert.equal(worst('success', 'warning', 'neutral'), 'warning')
   assert.equal(worst('success', 'neutral', undefined), undefined)
+})
+test('tells whether CI is running for the ticket, on an MR or on dev', () => {
+  const [branch] = sampleRepo('x').branches
+  const withCi = (ci: string, over = {}) => [sampleRepo('x', { branches: [{ ...branch, mrs: [{ ...branch.mrs[0], ci }] }], ...over })]
+  const onDev = (status: string) => [sampleRepo('x', { devMerge: { branch: 'b', targets: [], missing: 0, pipeline: { status, url: null } } })]
+  assert.deepEqual(['running', 'pending', 'created', 'success', 'failed', 'manual', 'none', 'unknown'].map((ci) => isCiRunning(withCi(ci))),
+    [true, true, true, false, false, false, false, false])
+  assert.deepEqual([isCiRunning(onDev('running')), isCiRunning(onDev('manual'))], [true, false])
+  assert.equal(isCiRunning(withCi('running', { ignored: true })), false)
 })

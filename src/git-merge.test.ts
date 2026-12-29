@@ -2,7 +2,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { fetchOrigin, getLatest, mergeToDev, pushBranch, readRepo } from './git'
+import { fetchOrigin, readRepo } from './git'
+import { getLatest, mergeToDev, pushBranch } from './git-merge'
 import { behind, BRANCH, commit, DEV, git, mergeable, OPTIONS } from './git.fixture'
 
 test('gets the latest release branch into the checked-out branch, and pushes nothing', async () => {

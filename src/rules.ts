@@ -185,6 +185,7 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
     ignored: input.record.ignoreRepos.includes(name),
     checkout: checkoutOf(git),
     currentBranch: git?.currentBranch ?? null,
+    dirty: git?.dirty ?? false,
     stage,
     lastCommitAt,
     lastCommitUncertain: branches.some((branch) => branch.sync?.kind === 'fetch-needed'),
@@ -243,10 +244,15 @@ function nextStep(input: TicketInput, repos: RepoView[], needCount: number, open
   if (repos.length === 0) {
     return input.record.ignoreRepos.length > 0 ? 'Every repo is ignored' : 'No branch or MR matches this ticket'
   }
+  // Until then the repo is on another branch, and has files of both.
+  const merging = repos.find((repo) => repo.merge)
+  if (merging) return `Finish the merge in ${merging.name}`
   if (needCount > 0) return `Fix ${plural(needCount, 'item')} below`
   const waiting = repos.filter((repo) => repo.stage === 'ci').length
   if (waiting > 0) return `Wait for CI in ${plural(waiting, 'repo')}`
   if (repos.every((repo) => repo.stage === 'merged')) return 'All merged'
+  const notInDev = repos.filter(({ devMerge }) => devMerge && devMerge.targets.length > 0 && devMerge.missing > 0).length
+  if (notInDev > 0) return `Merge ${plural(notInDev, 'repo')} to dev`
   const goal = `Get ${plural(openMrs, 'MR')} reviewed and merged`
   if (input.record.mergeOrder.length === 0) return `${goal}; merge order not set`
   const first = input.record.mergeOrder.find((name) =>

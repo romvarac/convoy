@@ -1,0 +1,273 @@
+// What the panel shows and is doing, and everything a press starts.
+import { atom, host, on, plugin, read, set, settings, type PanelContext } from 'orca'
+import { parseConfig, settingProblems, type SettingProblem } from './config'
+import { isCiRunning } from './describe'
+import { ticketKeys } from './keys'
+import { resetMergeStep } from './merge'
+import type { BranchChanges, MergeAnswer, MergeView, TicketListItem, TicketRecord, TicketView } from './protocol'
+
+// A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
+const REQUEST_TIMEOUT_MS = 90_000
+// The longest Orca allows.
+const FETCH_TIMEOUT_MS = 120_000
+const REFRESH_MS = 30_000
+// GitLab takes some seconds to make the pipeline of a push.
+const NEW_CI_MS = 3 * 60_000
+
+/** The open ticket; null shows the list. */
+export const selected = atom<string | null>(null)
+export const ticket = atom<TicketView | null>(null)
+export const list = atom<{ tickets: TicketListItem[]; olderCount: number; doneCount: number; problems: string[] } | null>(null)
+export const isLoading = atom(false)
+export const isFetching = atom(false)
+export const fetchProblems = atom<string[]>([])
+/** The repo whose changes are shown, one at a time; what is below belongs to it. */
+export const openRepo = atom<string | null>(null)
+export const changes = atom<BranchChanges[] | null>(null)
+export const openFile = atom<{ branch: string; path: string } | null>(null)
+export const diff = atom<{ diff: string; isCut: boolean } | null>(null)
+export const repoFailure = atom<string | null>(null)
+/** What the last action did. */
+export const repoNotice = atom<string | null>(null)
+/** The dev branch that a second press merges into and pushes. */
+export const devToConfirm = atom<string | null>(null)
+/** A merge that stopped at conflicts; `dev` is null for getting the latest. */
+type Conflict = { branch: string; dev: string | null }
+export const conflictFound = atom<(Conflict & { message: string }) | null>(null)
+export const showsAllDev = atom(false)
+/** An action is changing files, so no other may start. */
+export const isActing = atom(false)
+export type BulkKind = 'switch' | 'latest' | 'push'
+export type BulkTarget = { repo: string; branch: string; detail?: string }
+export type BulkResults = { kind: BulkKind; items: { repo: string; text: string; isDone: boolean }[] }
+/** The repos that a second press acts on, and those it leaves out. */
+export const bulkPlan = atom<{ kind: BulkKind; targets: BulkTarget[]; leftOut: string[] } | null>(null)
+export const bulkProgress = atom<string | null>(null)
+export const bulkResults = atom<BulkResults | null>(null)
+/** Until then a push of the open ticket may get a pipeline that GitLab does not show yet. */
+const ciExpectedUntil = atom(0)
+export const failure = atom<string | null>(null)
+/** Settings to fill in before anything can be read. */
+export const missing = atom<SettingProblem[]>([])
+/** Null until edited, so the saved order shows. */
+export const orderDraft = atom<string | null>(null)
+
+/** Only the newest load may draw: a slow answer must not replace what was opened after it. */
+let latestLoad = 0
+let followedKey: string | null = null
+let keys = ticketKeys([])
+
+/** `isQuiet`: nobody asked, so what is shown in the open repo stays. */
+export async function load(isQuiet = false): Promise<void> {
+  const mine = ++latestLoad
+  const key = read(selected)
+  set(isLoading, true)
+  set(failure, null)
+  try {
+    if (key === null) {
+      const value = await plugin.request('tickets.list', undefined, { timeoutMs: REQUEST_TIMEOUT_MS })
+      if (mine === latestLoad) set(list, value)
+    } else {
+      const value = await plugin.request('ticket.get', { key }, { timeoutMs: REQUEST_TIMEOUT_MS })
+      if (mine !== latestLoad) return
+      set(ticket, value)
+      if (read(openRepo) !== null && !isQuiet) void loadChanges()
+    }
+  } catch (error) {
+    if (mine === latestLoad) set(failure, (error as Error).message)
+  } finally {
+    if (mine === latestLoad) set(isLoading, false)
+  }
+}
+
+function showRepo(name: string | null): void {
+  set(openRepo, name)
+  set(changes, null)
+  set(openFile, null)
+  set(diff, null)
+  set(repoFailure, null)
+  set(repoNotice, null)
+  set(devToConfirm, null)
+  set(conflictFound, null)
+  resetMergeStep()
+  set(showsAllDev, false)
+}
+
+/** Runs `ask`, and drops its answer when another repo or file was opened meanwhile. */
+async function askRepo<T>(ask: () => Promise<T>, show: (answer: T) => void): Promise<void> {
+  const ticketKey = read(selected)
+  const repo = read(openRepo)
+  const file = read(openFile)
+  const isCurrent = () => read(selected) === ticketKey && read(openRepo) === repo && read(openFile) === file
+  set(repoFailure, null)
+  try {
+    const answer = await ask()
+    if (isCurrent()) show(answer)
+  } catch (error) {
+    if (isCurrent()) set(repoFailure, (error as Error).message)
+  }
+}
+
+function loadChanges(): Promise<void> {
+  const input = { key: read(selected) ?? '', repo: read(openRepo) ?? '' }
+  return askRepo(() => plugin.request('repo.changes', input), ({ branches }) => set(changes, branches))
+}
+
+export function toggleRepo(name: string, hasBranch: boolean): Promise<void> | void {
+  if (read(openRepo) === name) return showRepo(null)
+  showRepo(name)
+  if (hasBranch) return loadChanges()
+}
+
+export function showFile(branch: string, path: string): Promise<void> {
+  const input = { key: read(selected) ?? '', repo: read(openRepo) ?? '', branch, path }
+  set(openFile, { branch, path })
+  set(diff, null)
+  return askRepo(() => plugin.request('repo.diff', input), (answer) => set(diff, answer))
+}
+
+/** Runs an action on the open repo; `isChange`: it alters the repo, so everything is read again. */
+export async function act(action: () => Promise<MergeAnswer | { done: true }>, isChange: boolean, conflict: Conflict | null = null): Promise<void> {
+  if (read(isActing)) return
+  set(isActing, true)
+  set(repoNotice, null)
+  set(devToConfirm, null)
+  set(conflictFound, null)
+  let isDone = false
+  // Noted here, as the answer is not shown when the repo was closed meanwhile.
+  await askRepo(async () => {
+    const answer = await action()
+    isDone = true
+    return answer
+  }, (answer) => {
+    if (!('message' in answer)) return
+    if (answer.hasConflict && conflict) set(conflictFound, { ...conflict, message: answer.message })
+    else set(repoNotice, answer.message)
+  })
+  set(isActing, false)
+  if (isDone && isChange) await load()
+}
+
+export const changeOptions = { timeoutMs: FETCH_TIMEOUT_MS }
+/** Opens the repo first, as a refusal is shown inside it. */
+export const switchTo = (key: string, repo: string, branch: string) => {
+  if (read(openRepo) !== repo) showRepo(repo)
+  return act(() => plugin.request('repo.switch', { key, repo, branch }, changeOptions), true)
+}
+export const pull = (key: string, repo: string, branch: string) =>
+  act(() => plugin.request('repo.pull', { key, repo, branch }, changeOptions), true)
+
+export const push = (key: string, repo: string, branch: string) =>
+  act(() => plugin.request('repo.push', { key, repo, branch }, changeOptions), true).then(expectCi)
+export const getLatest = (key: string, repo: string, branch: string) =>
+  act(() => plugin.request('repo.getLatest', { key, repo, branch }, changeOptions), true, { branch, dev: null })
+export const mergeToDev = (key: string, repo: string, branch: string, dev: string) =>
+  act(() => plugin.request('repo.mergeToDev', { key, repo, branch, dev }, changeOptions), true, { branch, dev }).then(expectCi)
+/** Opens the repo first, as the answer is shown inside it. */
+export const actIn = (repo: string, action: Parameters<typeof act>[0], isChange: boolean) => {
+  if (read(openRepo) !== repo) showRepo(repo)
+  return act(action, isChange)
+}
+export const resolveConflict = (key: string, repo: string, { branch, dev }: Conflict) =>
+  act(() => plugin.request('repo.resolve', { key, repo, branch, dev }, changeOptions), true)
+export const finishMerge = (key: string, repo: string, { branch, into }: MergeView) =>
+  actIn(repo, () => plugin.request('repo.finishMerge', { key, repo, branch, into }, changeOptions), true).then(expectCi)
+export const cancelMerge = (key: string, repo: string, { branch, into }: MergeView) =>
+  actIn(repo, () => plugin.request('repo.cancelMerge', { key, repo, branch, into }, changeOptions), true)
+
+export function open(key: string | null): Promise<void> {
+  set(selected, key)
+  set(ticket, null)
+  set(fetchProblems, [])
+  set(bulkPlan, null)
+  set(bulkResults, null)
+  set(ciExpectedUntil, 0)
+  showRepo(null)
+  set(orderDraft, null)
+  return load()
+}
+
+/** Opens the ticket of the focused workspace, only when that ticket changes. */
+function follow(branch: string | undefined): boolean {
+  const key = keys.findIn(branch ?? '')[0] ?? null
+  if (key === null || key === followedKey) return false
+  followedKey = key
+  void open(key)
+  return true
+}
+
+/** Leaves whatever was open, and drops its answer if it is still on the way. */
+function showSetup(): void {
+  latestLoad++
+  set(selected, null)
+  set(ticket, null)
+  set(list, null)
+  set(failure, null)
+  set(isLoading, false)
+}
+
+async function start(): Promise<void> {
+  const values = await settings.get()
+  const problems = settingProblems(values)
+  set(missing, problems)
+  if (problems.length > 0) return showSetup()
+  keys = parseConfig(values, '').keys
+  if (read(selected) !== null) return load()
+  followedKey = null
+  const context = await host.call('workspace.readContext')
+  if (!follow(context?.branch) && read(selected) === null) await load()
+}
+
+export const restart = () => start().catch((error: Error) => set(failure, error.message))
+
+export function expectCi(): void {
+  set(ciExpectedUntil, Date.now() + NEW_CI_MS)
+}
+
+/** Reads the open ticket again while its CI runs. */
+function refresh(): void {
+  const view = read(ticket)
+  if (!view || read(isLoading) || read(isFetching) || read(isActing)) return
+  if (isCiRunning(view.repos) || Date.now() < read(ciExpectedUntil)) void load(true)
+}
+
+export function setup(ctx: PanelContext): void {
+  const timer = setInterval(() => { if (read(ctx.visible)) refresh() }, REFRESH_MS)
+  ctx.signal.addEventListener('abort', () => clearInterval(timer))
+  void restart()
+  ctx.subscriptions.push(settings.onDidChange(() => void restart()))
+  ctx.subscriptions.push(on('workspace.changed', ({ context }) => void follow(context?.branch)))
+}
+
+export async function fetchRepos(key: string): Promise<void> {
+  set(isFetching, true)
+  set(fetchProblems, [])
+  try {
+    const { problems } = await plugin.request('ticket.fetch', { key }, { timeoutMs: FETCH_TIMEOUT_MS })
+    if (read(selected) !== key) return
+    set(fetchProblems, problems)
+    await load()
+  } catch (error) {
+    if (read(selected) === key) set(failure, (error as Error).message)
+  } finally {
+    set(isFetching, false)
+  }
+}
+
+export async function saveRecord(change: Partial<TicketRecord>): Promise<boolean> {
+  const current = read(ticket)
+  if (!current) return false
+  try {
+    await plugin.request('record.save', { key: current.key, record: { ...current.record, ...change } })
+  } catch (error) {
+    set(failure, (error as Error).message)
+    return false
+  }
+  await load()
+  return true
+}
+
+export async function saveOrder(): Promise<void> {
+  const mergeOrder = (read(orderDraft) ?? '').split('\n').map((line) => line.trim()).filter(Boolean)
+  if (await saveRecord({ mergeOrder })) set(orderDraft, null)
+}

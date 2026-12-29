@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { fetchOrigin, findRepos, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
+import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo } from './git'
+import { pullBranch, switchBranch } from './git-merge'
 import { behind, BRANCH, branchOf, clone, commit, git, OPTIONS } from './git.fixture'
 
 test('finds repos one and two folders down, and not inside a repo', async () => {

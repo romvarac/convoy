@@ -22,6 +22,12 @@ const CONFLICT_FACTS: Record<MrView['conflict'], Fact[]> = {
   no: [],
   unknown: [{ text: 'conflict ?' }]
 }
+const CI_RUNNING = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running'])
+
+/** On an open merge request, or on the dev branch. */
+export const isCiRunning = (repos: RepoView[]): boolean => repos.some(({ ignored, branches, devMerge }) => !ignored && (
+  CI_RUNNING.has(devMerge?.pipeline?.status ?? '') || branches.some(({ mrs }) => mrs.some((mr) => mr.state === 'open' && CI_RUNNING.has(mr.ci)))))
+
 const DAY_MS = 24 * 60 * 60 * 1000
 
 const countCommits = (count: number) => `${count} commit${count === 1 ? '' : 's'}`
@@ -103,6 +109,8 @@ export function describePush(sync: Sync): { text: string; canPush: boolean } {
   if (sync.behind > 0) return { text: 'Push: GitLab has other commits', canPush: false }
   return { text: `Push ${countCommits(sync.ahead)}`, canPush: true }
 }
+
+export const isElsewhere = (repo: RepoView) => repo.checkout === 'other-branch' && repo.stage !== 'merged'
 
 export function describeCheckout(repo: RepoView): string | null {
   switch (repo.checkout) {

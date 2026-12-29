@@ -4,10 +4,8 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, ToolError } from './exec'
-import {
-  CHANGE_TIMEOUT_MS, commits, countNew, currentBranchOf, fetchOrigin, KEEP_IGNORED, LOCAL, mergeCommits, mergeTree, moveForward, ORIGIN,
-  push, readRefs, readStatus, requireLatest, requireOneAddress, requireOrigin, requirePushed, requireSafeSettings, switchBranch
-} from './git'
+import { commits, countNew, currentBranchOf, fetchOrigin, LOCAL, ORIGIN, readRefs, readStatus, requireSafeSettings } from './git'
+import { CHANGE_TIMEOUT_MS, KEEP_IGNORED, mergeCommits, mergeTree, moveForward, push, requireLatest, requireOneAddress, requireOrigin, requirePushed, switchBranch } from './git-merge'
 import type { MergeView } from './protocol'
 import type { GitRepo } from './rules'
 
