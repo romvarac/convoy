@@ -1,0 +1,12 @@
+{
+  "name": "convoy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "orca plugin test .",
+    "check": "tsc -p . && orca plugin check ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5"
+  }
+}

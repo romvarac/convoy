@@ -1,0 +1,313 @@
+import {
+  atom, Badge, Box, Button, Callout, Card, Checkbox, Collapsible, EmptyState, Grid, Heading, host, IconButton, Input, List,
+  ListItem, on, plugin, Progress, read, RelativeTime, Row, set, settings, shell, Spinner, Stack, Text, Textarea, type PanelContext
+} from 'orca'
+import { describeBranch, describeCheckout, shortBranch } from './describe'
+import { parsePrefixes } from './config'
+import { ticketKeys } from './keys'
+import type { NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView } from './protocol'
+
+// A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
+const REQUEST_TIMEOUT_MS = 90_000
+const STAGE_NAMES: Record<Stage, string> = { code: 'Code', ci: 'CI', open: 'MR open', merged: 'Merged' }
+
+/** The open ticket; null shows the list. */
+const selected = atom<string | null>(null)
+const ticket = atom<TicketView | null>(null)
+const list = atom<{ tickets: TicketListItem[]; problems: string[] } | null>(null)
+const isLoading = atom(false)
+const failure = atom<string | null>(null)
+const newNote = atom('')
+const question = atom('')
+const answer = atom('')
+/** Null until edited, so the saved order shows. */
+const orderDraft = atom<string | null>(null)
+
+/** Only the newest load may draw: a slow answer must not replace what was opened after it. */
+let latestLoad = 0
+let followedKey: string | null = null
+let keys = ticketKeys([])
+
+async function load(): Promise<void> {
+  const mine = ++latestLoad
+  const key = read(selected)
+  set(isLoading, true)
+  set(failure, null)
+  try {
+    if (key === null) {
+      const value = await plugin.request('tickets.list', undefined, { timeoutMs: REQUEST_TIMEOUT_MS })
+      if (mine === latestLoad) set(list, value)
+    } else {
+      const value = await plugin.request('ticket.get', { key }, { timeoutMs: REQUEST_TIMEOUT_MS })
+      if (mine === latestLoad) set(ticket, value)
+    }
+  } catch (error) {
+    if (mine === latestLoad) set(failure, (error as Error).message)
+  } finally {
+    if (mine === latestLoad) set(isLoading, false)
+  }
+}
+
+function open(key: string | null): Promise<void> {
+  set(selected, key)
+  set(ticket, null)
+  set(newNote, '')
+  set(question, '')
+  set(answer, '')
+  set(orderDraft, null)
+  return load()
+}
+
+/** Opens the ticket of the focused workspace, only when that ticket changes. */
+function follow(branch: string | undefined): boolean {
+  const key = keys.findIn(branch ?? '')[0] ?? null
+  if (key === null || key === followedKey) return false
+  followedKey = key
+  void open(key)
+  return true
+}
+
+async function start(): Promise<void> {
+  followedKey = null
+  keys = ticketKeys(parsePrefixes(await settings.get('ticketPrefixes')))
+  const context = await host.call('workspace.readContext')
+  if (!follow(context?.branch) && read(selected) === null) await load()
+}
+
+export function setup(ctx: PanelContext): void {
+  const restart = () => void start().catch((error: Error) => set(failure, error.message))
+  restart()
+  ctx.subscriptions.push(settings.onDidChange(restart))
+  ctx.subscriptions.push(on('workspace.changed', ({ context }) => void follow(context?.branch)))
+}
+
+async function saveRecord(change: Partial<TicketRecord>): Promise<boolean> {
+  const current = read(ticket)
+  if (!current) return false
+  try {
+    await plugin.request('record.save', { key: current.key, record: { ...current.record, ...change } })
+  } catch (error) {
+    set(failure, (error as Error).message)
+    return false
+  }
+  await load()
+  return true
+}
+
+/** The person's local date; toISOString would give the wrong day for part of it. */
+function today(): string {
+  const now = new Date()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+async function addNote(view: TicketView): Promise<void> {
+  const text = read(newNote).trim()
+  if (text && (await saveRecord({ notes: [...view.record.notes, text] }))) set(newNote, '')
+}
+
+async function addDecision(view: TicketView): Promise<void> {
+  const decision = { date: today(), question: read(question).trim(), answer: read(answer).trim() }
+  if (!decision.question || !decision.answer) return
+  if (await saveRecord({ decisions: [...view.record.decisions, decision] })) {
+    set(question, '')
+    set(answer, '')
+  }
+}
+
+async function saveOrder(): Promise<void> {
+  const mergeOrder = (read(orderDraft) ?? '').split('\n').map((line) => line.trim()).filter(Boolean)
+  if (await saveRecord({ mergeOrder })) set(orderDraft, null)
+}
+
+function Problems({ items }: { items: string[] }) {
+  if (items.length === 0) return null
+  return (
+    <Callout tone="warning" title="Some data is missing">
+      <Stack gap="xs">{items.map((item) => <Text key={item} size="xs">{item}</Text>)}</Stack>
+    </Callout>
+  )
+}
+
+function TicketList() {
+  const value = read(list)
+  if (!value) return null
+  if (value.tickets.length === 0) {
+    return <Stack><Problems items={value.problems} /><EmptyState title="No ticket branches" description="No local branch name has one of your ticket prefixes." /></Stack>
+  }
+  return (
+    <Stack gap="sm">
+      <Problems items={value.problems} />
+      <List label="Tickets">
+        {value.tickets.map((item) => (
+          <ListItem key={item.key} title={item.key} onPress={() => open(item.key)}
+            description={`${item.repoCount} ${item.repoCount === 1 ? 'repo' : 'repos'} · ${item.latestRepo}`}>
+            <Text size="xs" tone={item.stalled ? 'warning' : undefined} muted={!item.stalled}>
+              <RelativeTime at={item.lastCommitAt} format="short" />{item.stalled ? ' stalled' : ''}
+            </Text>
+          </ListItem>
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
+function Count({ label, value, view }: { label: string; value: number; view: TicketView }) {
+  const { total, unknown } = view.counts
+  return (
+    <Stack gap="xs">
+      <Progress label={label} labelHidden value={total === 0 ? 0 : (value / total) * 100} />
+      <Row justify="between"><Text size="xs">{label}</Text><Text size="xs" muted>{`${value}/${total}${unknown > 0 ? ' ?' : ''}`}</Text></Row>
+    </Stack>
+  )
+}
+
+function Need({ need }: { need: NeedView }) {
+  return (
+    <Row justify="between">
+      <Stack gap="none"><Text weight="medium">{need.repo}</Text><Text size="xs" tone="warning">{need.text}</Text></Stack>
+      <Button variant="outline" size="sm" onPress={() => shell.openExternal(need.url)}>{need.linkText}</Button>
+    </Row>
+  )
+}
+
+function Repo({ repo }: { repo: RepoView }) {
+  const checkout = describeCheckout(repo)
+  const isElsewhere = repo.checkout === 'other-branch' && repo.stage !== 'merged'
+  const hasSeveral = repo.branches.length > 1
+  return (
+    <Stack gap="none">
+      <Row justify="between">
+        <Text weight="medium" muted={repo.ignored}>{repo.name}{repo.ignored ? ' (ignored)' : ''}</Text>
+        <Text size="xs" tone={repo.stalled ? 'warning' : undefined} muted={!repo.stalled}>
+          {repo.lastCommitAt === null ? '' : <RelativeTime at={repo.lastCommitAt} format="short" />}
+          {repo.lastCommitUncertain ? ' ?' : ''}{repo.stalled ? ' stalled' : ''}
+        </Text>
+      </Row>
+      {checkout ? <Text size="xs" tone={isElsewhere ? 'warning' : undefined} muted={!isElsewhere}>{checkout}</Text> : null}
+      {repo.branches.map((branch) => (
+        <Text key={branch.name ?? ''} size="xs" muted>
+          {hasSeveral && branch.name ? `${shortBranch(branch.name)}: ` : ''}{describeBranch(branch, repo.stage === null)}
+        </Text>
+      ))}
+    </Stack>
+  )
+}
+
+function MergeOrder({ view }: { view: TicketView }) {
+  if (view.record.mergeOrder.length === 0) return null
+  const isMerged = (name: string) => view.repos.some((repo) => repo.name === name && repo.stage === 'merged')
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>Merge order</Heading>
+      {view.record.mergeOrder.map((name, index) => (
+        <Row key={name} justify="between">
+          <Text muted={isMerged(name)}>{`${index + 1}. ${name}`}</Text>
+          {isMerged(name) ? <Text size="xs" tone="success">merged</Text> : null}
+        </Row>
+      ))}
+    </Stack>
+  )
+}
+
+function EditRecord({ view }: { view: TicketView }) {
+  const { ignoreRepos, mergeOrder } = view.record
+  return (
+    <Collapsible title="Merge order and ignored repos">
+      <Stack gap="sm">
+        <Textarea label="Merge order" placeholder="One repo per line, first to merge at the top" rows={5}
+          value={read(orderDraft) ?? mergeOrder.join('\n')} onChange={(value) => set(orderDraft, value)} />
+        <Button size="sm" variant="outline" disabled={read(orderDraft) === null} onPress={saveOrder}>Save order</Button>
+        {view.repos.map((repo) => (
+          <Checkbox key={repo.name} label={`Ignore ${repo.name}`} checked={repo.ignored}
+            onChange={(checked) => saveRecord({
+              ignoreRepos: checked ? [...ignoreRepos, repo.name] : ignoreRepos.filter((name) => name !== repo.name)
+            })} />
+        ))}
+      </Stack>
+    </Collapsible>
+  )
+}
+
+function Ticket({ view }: { view: TicketView }) {
+  const { counts, lastWork, record } = view
+  return (
+    <Stack gap="lg">
+      <Stack gap="sm">
+        <Row justify="between">
+          <Heading level={1}>{view.key}</Heading>
+          <Badge tone="accent">{view.stage ? STAGE_NAMES[view.stage] : 'Stage ?'}</Badge>
+        </Row>
+        <Grid columns={3} gap="sm">
+          <Count label="Code" value={counts.code} view={view} />
+          <Count label="CI" value={counts.ci} view={view} />
+          <Count label="Merged" value={counts.merged} view={view} />
+        </Grid>
+      </Stack>
+      <Card><Stack gap="none"><Text size="xs" muted>Next</Text><Text weight="semibold">{view.next}</Text></Stack></Card>
+      <Problems items={view.problems} />
+      {view.needs.length > 0 ? (
+        <Stack gap="sm">
+          <Heading level={3}>Needs you</Heading>
+          {view.needs.map((need) => <Need key={`${need.repo} ${need.text}`} need={need} />)}
+        </Stack>
+      ) : null}
+      {lastWork ? (
+        <Stack gap="xs">
+          <Row justify="between"><Heading level={3}>Where was I</Heading><Text size="xs" muted><RelativeTime at={lastWork.at} /></Text></Row>
+          <Stack gap="none"><Text weight="medium">{lastWork.repo}</Text><Text size="xs" muted>{lastWork.subject}</Text></Stack>
+        </Stack>
+      ) : null}
+      <MergeOrder view={view} />
+      <Stack gap="sm">
+        <Row justify="between"><Heading level={3}>Repos</Heading><Text size="xs" muted>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text></Row>
+        {view.repos.map((repo) => <Repo key={repo.name} repo={repo} />)}
+      </Stack>
+      <Stack gap="sm">
+        <Heading level={3}>Decisions</Heading>
+        {[...record.decisions].reverse().map((item, index) => (
+          <Stack key={String(index)} gap="none">
+            <Row justify="between"><Text weight="medium">{item.question}</Text><Text size="xs" muted>{item.date}</Text></Row>
+            <Text muted>{item.answer}</Text>
+          </Stack>
+        ))}
+        <Input label="Question" labelHidden placeholder="What was decided?" value={read(question)} onChange={(value) => set(question, value)} />
+        <Input label="Answer" labelHidden placeholder="Answer, then press Return" value={read(answer)}
+          onChange={(value) => set(answer, value)} onSubmit={() => addDecision(view)} />
+      </Stack>
+      <Stack gap="sm">
+        <Heading level={3}>Notes</Heading>
+        {record.notes.map((note, index) => (
+          <Row key={String(index)} justify="between">
+            <Text>{note}</Text>
+            <IconButton icon="close" size="xs" variant="ghost" label={`Delete note: ${note}`}
+              onPress={() => saveRecord({ notes: record.notes.filter((_, i) => i !== index) })} />
+          </Row>
+        ))}
+        <Input label="New note" labelHidden placeholder="Add a note, then press Return" value={read(newNote)}
+          onChange={(value) => set(newNote, value)} onSubmit={() => addNote(view)} />
+      </Stack>
+      <EditRecord view={view} />
+      <Text size="xs" muted>Read <RelativeTime at={view.readAt} />. Pull and push counts are from your last fetch.</Text>
+    </Stack>
+  )
+}
+
+export default function Panel() {
+  const key = read(selected)
+  const view = read(ticket)
+  const error = read(failure)
+  const isBusy = read(isLoading)
+  const isEmpty = key === null ? read(list) === null : view === null
+  return (
+    <Stack gap="md">
+      <Row justify="between">
+        {key === null ? <Heading level={2}>Tickets</Heading> : <Button size="sm" variant="ghost" onPress={() => open(null)}>All tickets</Button>}
+        <IconButton icon="refresh" label="Refresh" variant="ghost" size="sm" disabled={isBusy} onPress={load} />
+      </Row>
+      {error ? <Callout tone="danger" title="Something went wrong">{error}</Callout> : null}
+      {isBusy && isEmpty ? <Box padding="md"><Spinner label={key === null ? 'Reading branches' : `Reading ${key}`} /></Box> : null}
+      {key === null ? <TicketList /> : view ? <Ticket view={view} /> : null}
+    </Stack>
+  )
+}

@@ -1,0 +1,58 @@
+{
+  "manifestVersion": 2,
+  "id": "convoy",
+  "name": "Convoy",
+  "version": "0.1.0",
+  "description": "One ticket across all its repos: branches, merge requests, CI, what to do next, and your notes.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "convoy",
+        "title": "Convoy",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "reposFolder",
+        "title": "Repos folder, such as ~/code (repos up to two folders down are read)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "ticketPrefixes",
+        "title": "Ticket prefixes, such as APP, OPS",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "gitlabHost",
+        "title": "GitLab host",
+        "type": "string",
+        "default": "gitlab.com"
+      },
+      {
+        "key": "releaseBranch",
+        "title": "Release branch: only merges into it count as merged",
+        "type": "string",
+        "default": "main"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

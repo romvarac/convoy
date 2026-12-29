@@ -1,0 +1,83 @@
+// The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
+
+export type Stage = 'code' | 'ci' | 'open' | 'merged'
+
+/** Counts are as of the last fetch: the plugin never fetches. */
+export type Sync =
+  | { kind: 'counts'; ahead: number; behind: number }
+  | { kind: 'fetch-needed' }
+  | { kind: 'not-pushed' }
+
+export type MrView = {
+  iid: number
+  url: string
+  state: 'open' | 'merged'
+  draft: boolean
+  /** GitLab's pipeline status, `none` without a pipeline, `unknown` when the lookup failed. */
+  ci: string
+  conflict: 'yes' | 'no' | 'unknown'
+}
+
+export type BranchView = {
+  /** Null for merge requests whose branch is not in the local clone. */
+  name: string | null
+  sync: Sync | null
+  mrs: MrView[]
+}
+
+export type RepoView = {
+  name: string
+  ignored: boolean
+  checkout: 'ok' | 'other-branch' | 'no-local-branch' | 'not-cloned'
+  currentBranch: string | null
+  /** Null when GitLab could not be read for this repo. */
+  stage: Stage | null
+  lastCommitAt: number | null
+  /** The local copy is behind GitLab, so `lastCommitAt` may be too old. */
+  lastCommitUncertain: boolean
+  stalled: boolean
+  branches: BranchView[]
+}
+
+export type NeedView = { repo: string; text: string; url: string; linkText: string }
+export type Decision = { date: string; question: string; answer: string }
+
+/** What the person records about a ticket, kept in one JSON file per ticket. */
+export type TicketRecord = {
+  mergeOrder: string[]
+  ignoreRepos: string[]
+  notes: string[]
+  decisions: Decision[]
+}
+
+export type TicketView = {
+  key: string
+  stage: Stage | null
+  counts: { total: number; code: number; ci: number; merged: number; unknown: number }
+  rightBranch: number
+  next: string
+  needs: NeedView[]
+  repos: RepoView[]
+  lastWork: { repo: string; at: number; subject: string } | null
+  record: TicketRecord
+  /** Things that could not be read, in words for the person. */
+  problems: string[]
+  readAt: number
+}
+
+export type TicketListItem = {
+  key: string
+  repoCount: number
+  lastCommitAt: number
+  latestRepo: string
+  stalled: boolean
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    /** Every ticket with a local branch. Git only, no GitLab calls. */
+    'tickets.list': { output: { tickets: TicketListItem[]; problems: string[] } }
+    'ticket.get': { input: { key: string }; output: TicketView }
+    'record.save': { input: { key: string; record: TicketRecord }; output: { saved: true } }
+  }
+}

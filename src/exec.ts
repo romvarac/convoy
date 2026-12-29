@@ -1,0 +1,33 @@
+/// <reference types="node" />
+import { execFile } from 'node:child_process'
+
+const TIMEOUT_MS = 20_000
+const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
+// Orca started from the Dock does not have Homebrew on its PATH.
+const TOOL_FOLDERS = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
+const REASON_MAX_LENGTH = 200
+
+/** Runs a tool without a shell. Rejects with a one-line reason fit for the panel. */
+export function run(tool: 'git' | 'glab', args: string[], cwd?: string): Promise<string> {
+  const env = {
+    ...process.env,
+    PATH: `${process.env.PATH ?? ''}:${TOOL_FOLDERS}`,
+    // Keeps `git status` from writing the index, so reading a repo changes nothing in it.
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_TERMINAL_PROMPT: '0',
+    NO_COLOR: '1'
+  }
+  return new Promise((resolve, reject) => {
+    execFile(tool, args, { cwd, env, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES }, (error, stdout, stderr) => {
+      if (!error) return resolve(stdout)
+      reject(new Error(reasonOf(tool, error, stderr), { cause: error }))
+    })
+  })
+}
+
+function reasonOf(tool: string, error: Error & { code?: unknown; killed?: boolean }, stderr: string): string {
+  if (error.code === 'ENOENT') return `${tool} was not found`
+  if (error.killed) return `${tool} took longer than ${TIMEOUT_MS / 1000} s`
+  const lines = stderr.split('\n').map((line) => line.trim()).filter((line) => line && line !== 'ERROR')
+  return (lines[0] ?? error.message).slice(0, REASON_MAX_LENGTH)
+}

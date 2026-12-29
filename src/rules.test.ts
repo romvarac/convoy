@@ -1,0 +1,191 @@
+import { assert, test } from 'orca/testing'
+import { ticketKeys } from './keys'
+import { buildTicket, type GitRepo, type Mr, type TicketInput } from './rules'
+
+const NOW = Date.UTC(2026, 11, 29, 4)
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
+
+function repo(name: string, over: Partial<GitRepo> = {}): GitRepo {
+  const branch = 'feature/APP-179-x'
+  return {
+    name, project: `g/${name}`, currentBranch: branch, dirty: false, lastOwn: null,
+    branches: [{ name: branch, originSha: `${name}-sha`, ahead: 0, behind: 0, lastCommitAt: NOW - HOUR }],
+    ...over
+  }
+}
+function mr(name: string, over: Partial<Mr> = {}): Mr {
+  return {
+    project: `g/${name}`, iid: 1, url: `https://gitlab.example.com/g/${name}/-/merge_requests/1`,
+    title: 'feat(APP-179): x', state: 'open', draft: false, sourceBranch: 'feature/APP-179-x',
+    sha: `${name}-sha`, ci: 'success', conflict: 'no', committedAt: null, ...over
+  }
+}
+function build(over: Partial<TicketInput>) {
+  return buildTicket({
+    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {},
+    record: { mergeOrder: [], ignoreRepos: [], notes: [], decisions: [] }, problems: [], ...over
+  })
+}
+const texts = (t: ReturnType<typeof build>) => t.needs.map((n) => `${n.repo}: ${n.text}`)
+
+test('a repo without an MR keeps the ticket at Code', () => {
+  const t = build({ repos: [repo('a'), repo('b')], mrs: [mr('a')] })
+  assert.equal(t.stage, 'code')
+  assert.deepEqual(t.counts, { total: 2, code: 1, ci: 1, merged: 0, unknown: 0 })
+  assert.deepEqual(texts(t), ['b: no MR'])
+  assert.equal(t.next, 'Fix 1 item below')
+})
+test('ignoring a repo removes it from counts, stage and needs', () => {
+  const t = build({
+    repos: [repo('a'), repo('b')], mrs: [mr('a')],
+    record: { mergeOrder: [], ignoreRepos: ['b'], notes: [], decisions: [] }
+  })
+  assert.equal(t.stage, 'open')
+  assert.equal(t.counts.total, 1)
+  assert.deepEqual(t.needs, [])
+  assert.deepEqual(t.repos.map((r) => [r.name, r.ignored]), [['a', false], ['b', true]])
+})
+test('flags an MR titled with another ticket', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { iid: 188, title: 'feat(APP-170): y' })] })
+  assert.deepEqual(texts(t), ['a: !188 title says APP-170'])
+})
+test('a draft beside a ready MR is listed but does not hold the stage back', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a'), mr('a', { iid: 2, draft: true, ci: 'failed' })] })
+  assert.equal(t.stage, 'open')
+  assert.deepEqual(t.repos[0].branches[0].mrs.map((m) => m.iid), [1, 2])
+  assert.deepEqual(t.needs, [])
+})
+test('a lone draft counts as Code', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { draft: true })] })
+  assert.equal(t.stage, 'code')
+  assert.deepEqual(texts(t), ['a: !1 is a draft'])
+})
+test('failed CI holds the ticket at CI', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { ci: 'failed' })] })
+  assert.equal(t.stage, 'ci')
+  assert.deepEqual(texts(t), ['a: CI failed'])
+})
+test('cancelled CI needs the person instead of waiting', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { ci: 'canceled' })] })
+  assert.deepEqual(texts(t), ['a: CI cancelled'])
+})
+test('running CI is waited for', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { ci: 'running' })] })
+  assert.deepEqual(t.needs, [])
+  assert.equal(t.next, 'Wait for CI in 1 repo')
+})
+test('manual or missing CI does not hold the stage back', () => {
+  const t = build({ repos: [repo('a'), repo('b')], mrs: [mr('a', { ci: 'manual' }), mr('b', { ci: 'none' })] })
+  assert.equal(t.stage, 'open')
+})
+test('needs are ordered by urgency, not by repo', () => {
+  const t = build({
+    repos: [repo('a'), repo('b', { dirty: true }), repo('c'), repo('d')],
+    mrs: [mr('b'), mr('c', { conflict: 'yes' }), mr('d', { ci: 'failed' })]
+  })
+  assert.deepEqual(texts(t), ['d: CI failed', 'c: resolve conflict', 'b: uncommitted files', 'a: no MR'])
+})
+test('uncommitted files on another branch are not this ticket\'s problem', () => {
+  const t = build({ repos: [repo('a', { dirty: true, currentBranch: 'feature/OPS-1' })], mrs: [mr('a')] })
+  assert.deepEqual(t.needs, [])
+  assert.equal(t.repos[0].checkout, 'other-branch')
+  assert.equal(t.rightBranch, 0)
+})
+test('shows commits to pull and push', () => {
+  const r = repo('a')
+  r.branches[0] = { ...r.branches[0], ahead: 2, behind: 11 }
+  const t = build({ repos: [r], mrs: [mr('a')] })
+  assert.deepEqual(texts(t), ['a: pull 11, push 2'])
+})
+test('an MR commit missing locally means fetch, and an uncertain date', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { sha: 'newer' })] })
+  assert.deepEqual(t.repos[0].branches[0].sync, { kind: 'fetch-needed' })
+  assert.equal(t.repos[0].lastCommitUncertain, true)
+  assert.deepEqual(texts(t), ['a: fetch needed'])
+})
+test('a branch that was never pushed says so', () => {
+  const r = repo('a')
+  r.branches[0] = { ...r.branches[0], originSha: null }
+  assert.deepEqual(texts(build({ repos: [r] })), ['a: branch not pushed', 'a: no MR'])
+})
+test('with several branches the sync item names the branch', () => {
+  const r = repo('a')
+  r.branches.push({ name: 'feature/APP-179-dev', originSha: 'dev', ahead: 0, behind: 15, lastCommitAt: NOW })
+  assert.deepEqual(texts(build({ repos: [r], mrs: [mr('a')] })), ['a: pull 15 on APP-179-dev'])
+})
+test('marks a repo stalled after more than 3 days without a commit', () => {
+  const at = (ms: number) => { const r = repo('a'); r.branches[0].lastCommitAt = NOW - ms; return r }
+  assert.equal(build({ repos: [at(4 * DAY)], mrs: [mr('a')] }).repos[0].stalled, true)
+  assert.equal(build({ repos: [at(2 * DAY)], mrs: [mr('a')] }).repos[0].stalled, false)
+  assert.equal(build({ repos: [at(4 * DAY)], mrs: [mr('a', { state: 'merged' })] }).repos[0].stalled, false)
+})
+test('a merged repo needs nothing even when its remote branch is gone', () => {
+  const r = repo('a')
+  r.branches[0] = { ...r.branches[0], originSha: null }
+  const t = build({ repos: [r], mrs: [mr('a', { state: 'merged' })] })
+  assert.deepEqual(t.needs, [])
+  assert.equal(t.next, 'All merged')
+})
+test('next names the first unmerged repo in the merge order', () => {
+  const record = { mergeOrder: ['b', 'c', 'a'], ignoreRepos: [], notes: [], decisions: [] }
+  const t = build({ repos: ['a', 'b', 'c'].map((n) => repo(n)), record,
+    mrs: [mr('a'), mr('b', { state: 'merged' }), mr('c')] })
+  assert.equal(t.next, 'Get 2 MRs reviewed and merged, starting with c')
+})
+test('next says when no merge order is set', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a')] })
+  assert.equal(t.next, 'Get 1 MR reviewed and merged; merge order not set')
+})
+test('a merge order naming an unknown repo is reported', () => {
+  const record = { mergeOrder: ['tripp'], ignoreRepos: [], notes: [], decisions: [] }
+  const t = build({ repos: [repo('a')], mrs: [mr('a')], record })
+  assert.deepEqual(t.problems, ['Merge order names "tripp", which is not in this ticket'])
+})
+test('one repo failing leaves it unknown and the others intact', () => {
+  const t = build({ repos: [repo('a'), repo('b')], mrs: [mr('a')], projectFailures: { 'g/b': 'timed out' } })
+  assert.equal(t.stage, null)
+  assert.equal(t.repos.find((r) => r.name === 'a')?.stage, 'open')
+  assert.equal(t.repos.find((r) => r.name === 'b')?.stage, null)
+  assert.equal(t.next, 'GitLab data incomplete')
+  assert.deepEqual(t.needs, [])
+  assert.deepEqual(t.problems, ['b: timed out'])
+})
+test('a failed ticket search never turns into "no MR"', () => {
+  const t = build({ repos: [repo('a')], searchFailure: 'logged out' })
+  assert.equal(t.stage, null)
+  assert.deepEqual(t.needs, [])
+  assert.deepEqual(t.problems, ['GitLab: logged out'])
+})
+test('an MR in a repo that is not cloned is listed', () => {
+  const t = build({ mrs: [mr('z', { committedAt: NOW - HOUR })] })
+  assert.deepEqual(t.repos.map((r) => [r.name, r.checkout, r.lastCommitAt]), [['z', 'not-cloned', NOW - HOUR]])
+})
+test('an MR in a cloned repo without the branch is listed', () => {
+  const t = build({ repos: [repo('a', { branches: [], currentBranch: 'master' })], mrs: [mr('a')] })
+  assert.equal(t.repos[0].checkout, 'no-local-branch')
+})
+test('repos with neither a branch nor an MR are left out', () => {
+  assert.deepEqual(build({ repos: [repo('a', { branches: [] })] }).repos, [])
+})
+test('repos on another branch come first', () => {
+  const t = build({ repos: [repo('a'), repo('b', { currentBranch: 'feature/OPS-1' })], mrs: [mr('a'), mr('b')] })
+  assert.deepEqual(t.repos.map((r) => r.name), ['b', 'a'])
+})
+test('last work is the newest own commit across repos', () => {
+  const t = build({ mrs: [mr('a'), mr('b')], repos: [
+    repo('a', { lastOwn: { at: NOW - DAY, subject: 'old' } }), repo('b', { lastOwn: { at: NOW - HOUR, subject: 'new' } })] })
+  assert.deepEqual(t.lastWork, { repo: 'b', at: NOW - HOUR, subject: 'new' })
+})
+test('says so when every repo is ignored', () => {
+  const record = { mergeOrder: [], ignoreRepos: ['a'], notes: [], decisions: [] }
+  assert.equal(build({ repos: [repo('a')], record }).next, 'Every repo is ignored')
+})
+test('says so when nothing matches the ticket', () => {
+  assert.equal(build({}).next, 'No branch or MR matches this ticket')
+})
+test('one shared GitLab failure is reported once', () => {
+  const t = build({ repos: [repo('a'), repo('b')], searchFailure: 'Unauthenticated.',
+    projectFailures: { 'g/a': 'Unauthenticated.', 'g/b': 'timed out' } })
+  assert.deepEqual(t.problems, ['GitLab: Unauthenticated.', 'b: timed out'])
+})

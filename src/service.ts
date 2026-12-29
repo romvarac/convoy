@@ -1,0 +1,89 @@
+/// <reference types="node" />
+import { basename } from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { findRepos, readBranchKeys, readRepo } from './git'
+import { readMrs, type Get } from './gitlab'
+import type { Config } from './config'
+import type { TicketKeys } from './keys'
+import type { TicketListItem, TicketView } from './protocol'
+import { loadRecord, saveRecord } from './record'
+import { buildTicket, STALLED_AFTER_MS } from './rules'
+
+export type Deps = {
+  /** Read on every request, so a changed setting applies at once. */
+  loadConfig: () => Promise<Config>
+  /** Folder that holds one JSON file per ticket. */
+  records: string
+  getFrom: (host: string) => Get
+  now: () => number
+}
+
+function requireKey(keys: TicketKeys, text: string): string {
+  const key = keys.parse(String(text))
+  if (!key) throw new Error(`"${text}" is not a ticket key`)
+  return key
+}
+
+/** Reads every repo; one that fails becomes a problem and does not hide the others. */
+async function readAll<T>(root: string, read: (path: string) => Promise<T>) {
+  const problems: string[] = []
+  const paths = await findRepos(root)
+  const answers = await Promise.all(
+    paths.map(async (path) => {
+      try {
+        return [{ name: basename(path), value: await read(path) }]
+      } catch (error) {
+        problems.push(`${basename(path)}: ${(error as Error).message}`)
+        return []
+      }
+    })
+  )
+  return { found: answers.flat(), problems }
+}
+
+async function listTickets({ loadConfig, now }: Deps): Promise<{ tickets: TicketListItem[]; problems: string[] }> {
+  const { root, keys } = await loadConfig()
+  const { found, problems } = await readAll(root, (path) => readBranchKeys(path, keys))
+  const tickets = new Map<string, TicketListItem>()
+  for (const { name, value } of found) {
+    for (const { key, lastCommitAt } of value) {
+      const seen = tickets.get(key)
+      const isNewer = !seen || lastCommitAt > seen.lastCommitAt
+      const newest = isNewer ? { lastCommitAt, latestRepo: name } : seen
+      tickets.set(key, {
+        key,
+        repoCount: (seen?.repoCount ?? 0) + 1,
+        lastCommitAt: newest.lastCommitAt,
+        latestRepo: newest.latestRepo,
+        stalled: now() - newest.lastCommitAt > STALLED_AFTER_MS
+      })
+    }
+  }
+  return { tickets: [...tickets.values()].sort((a, b) => b.lastCommitAt - a.lastCommitAt), problems }
+}
+
+export async function getTicket({ loadConfig, records, getFrom, now }: Deps, text: string): Promise<TicketView> {
+  const config = await loadConfig()
+  const { root, host, releaseBranch, keys } = config
+  const key = requireKey(keys, text)
+  const [{ found, problems }, { record, problem }] = await Promise.all([
+    readAll(root, (path) => readRepo(path, key, config)),
+    loadRecord(records, key)
+  ])
+  const repos = found.map(({ value }) => value)
+  const localBranches = repos.flatMap((repo) =>
+    repo.branches.map((branch) => ({ project: repo.project, branch: branch.name }))
+  )
+  const result = await readMrs(key, localBranches, { get: getFrom(host), keys, host, releaseBranch })
+  return buildTicket({ key, keys, host, now: now(), repos, ...result, record, problems: problem ? [...problems, problem] : problems })
+}
+
+export function register(orca: OrcaWorkerApi, deps: Deps): void {
+  orca.panels.handle('tickets.list', () => listTickets(deps))
+  orca.panels.handle('ticket.get', ({ key }) => getTicket(deps, key))
+  orca.panels.handle('record.save', async ({ key, record }) => {
+    const { keys } = await deps.loadConfig()
+    await saveRecord(deps.records, requireKey(keys, key), record)
+    return { saved: true as const }
+  })
+}

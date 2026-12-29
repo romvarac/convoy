@@ -1,0 +1,251 @@
+// Turns what git and GitLab said into what the panel shows. No I/O here.
+import type { TicketKeys } from './keys'
+import type { BranchView, MrView, NeedView, RepoView, Stage, Sync, TicketRecord, TicketView } from './protocol'
+
+export const STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000
+
+export type GitBranch = {
+  name: string
+  originSha: string | null
+  ahead: number
+  behind: number
+  lastCommitAt: number
+}
+
+export type GitRepo = {
+  name: string
+  /** GitLab path, such as `team/web-app`. */
+  project: string
+  currentBranch: string | null
+  dirty: boolean
+  /** Only this ticket's branches. */
+  branches: GitBranch[]
+  /** The person's newest commit on those branches. */
+  lastOwn: { at: number; subject: string } | null
+}
+
+export type Mr = {
+  project: string
+  iid: number
+  url: string
+  title: string
+  state: 'open' | 'merged'
+  draft: boolean
+  sourceBranch: string
+  sha: string
+  ci: string
+  conflict: MrView['conflict']
+  /** Only read when the branch is not in the local clone. */
+  committedAt: number | null
+}
+
+export type TicketInput = {
+  key: string
+  keys: TicketKeys
+  /** GitLab's host name. */
+  host: string
+  now: number
+  repos: GitRepo[]
+  mrs: Mr[]
+  /** Why the search by title failed, if it did. */
+  searchFailure: string | null
+  /** Why reading one project failed, by GitLab path. */
+  projectFailures: Record<string, string>
+  record: TicketRecord
+  problems: string[]
+}
+
+const STAGES: Stage[] = ['code', 'ci', 'open', 'merged']
+// `manual` waits for someone to press a button; it does not mean a required job failed.
+const CI_NOT_BLOCKING = new Set(['success', 'manual', 'none'])
+const CI_NEEDS_PERSON: Record<string, string> = { failed: 'CI failed', canceled: 'CI cancelled', skipped: 'CI skipped' }
+
+/** Lower shows first. */
+const URGENCY = { ci: 0, conflict: 1, pull: 2, push: 3, dirty: 4, noMr: 5, draft: 6, title: 7 }
+type Need = NeedView & { urgency: number }
+
+const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 1)
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
+
+function leastAdvanced(stages: Stage[]): Stage {
+  return STAGES[Math.min(...stages.map((stage) => STAGES.indexOf(stage)))]
+}
+
+/** The merge requests that decide a repo's stage: drafts count only when there is nothing else. */
+function decidingMrs(mrs: Mr[]): Mr[] {
+  const ready = mrs.filter((mr) => mr.state === 'open' && !mr.draft)
+  return ready.length > 0 ? ready : mrs.filter((mr) => mr.state === 'merged')
+}
+
+function repoStage(mrs: Mr[], lookupFailed: boolean): Stage | null {
+  const deciding = decidingMrs(mrs)
+  if (lookupFailed || deciding.some((mr) => mr.state === 'open' && mr.ci === 'unknown')) return null
+  if (deciding.length === 0) return 'code'
+  return leastAdvanced(
+    deciding.map((mr) => (mr.state === 'merged' ? 'merged' : CI_NOT_BLOCKING.has(mr.ci) ? 'open' : 'ci'))
+  )
+}
+
+function branchSync(branch: GitBranch, mrs: Mr[]): Sync {
+  const open = mrs.find((mr) => mr.state === 'open' && mr.sourceBranch === branch.name)
+  if (open && open.sha !== branch.originSha) return { kind: 'fetch-needed' }
+  if (branch.originSha === null) return { kind: 'not-pushed' }
+  return { kind: 'counts', ahead: branch.ahead, behind: branch.behind }
+}
+
+function syncNeed(sync: Sync): { text: string; urgency: number } | null {
+  if (sync.kind === 'fetch-needed') return { text: 'fetch needed', urgency: URGENCY.pull }
+  if (sync.kind === 'not-pushed') return { text: 'branch not pushed', urgency: URGENCY.push }
+  const parts = [sync.behind > 0 && `pull ${sync.behind}`, sync.ahead > 0 && `push ${sync.ahead}`].filter(Boolean)
+  if (parts.length === 0) return null
+  return { text: parts.join(', '), urgency: sync.behind > 0 ? URGENCY.pull : URGENCY.push }
+}
+
+function viewMr(mr: Mr): MrView {
+  const { iid, url, state, draft, ci, conflict } = mr
+  return { iid, url, state, draft, ci, conflict }
+}
+
+function checkoutOf(git: GitRepo | undefined): RepoView['checkout'] {
+  if (!git) return 'not-cloned'
+  if (git.branches.length === 0) return 'no-local-branch'
+  return git.branches.some((branch) => branch.name === git.currentBranch) ? 'ok' : 'other-branch'
+}
+
+function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: TicketInput) {
+  const name = git?.name ?? project.slice(project.lastIndexOf('/') + 1)
+  // A search that failed may have hidden a merge request, so "none found" proves nothing.
+  const lookupFailed = project in input.projectFailures || (input.searchFailure !== null && mrs.length === 0)
+  const stage = repoStage(mrs, lookupFailed)
+  const isMerged = stage === 'merged'
+
+  const local = git?.branches ?? []
+  const branches: BranchView[] = local.map((branch) => ({
+    name: branch.name,
+    sync: isMerged ? null : branchSync(branch, mrs),
+    mrs: mrs.filter((mr) => mr.sourceBranch === branch.name).map(viewMr)
+  }))
+  const elsewhere = mrs.filter((mr) => !local.some((branch) => branch.name === mr.sourceBranch))
+  if (elsewhere.length > 0) branches.push({ name: null, sync: null, mrs: elsewhere.map(viewMr) })
+
+  const dates = [...local.map((branch) => branch.lastCommitAt), ...elsewhere.flatMap((mr) => mr.committedAt ?? [])]
+  const lastCommitAt = dates.length > 0 ? Math.max(...dates) : null
+  const view: RepoView = {
+    name,
+    ignored: input.record.ignoreRepos.includes(name),
+    checkout: checkoutOf(git),
+    currentBranch: git?.currentBranch ?? null,
+    stage,
+    lastCommitAt,
+    lastCommitUncertain: branches.some((branch) => branch.sync?.kind === 'fetch-needed'),
+    stalled: !isMerged && lastCommitAt !== null && input.now - lastCommitAt > STALLED_AFTER_MS,
+    branches
+  }
+
+  const needs: Need[] = []
+  const need = (urgency: number, text: string, mr?: Mr) =>
+    needs.push({
+      repo: name,
+      text,
+      urgency,
+      url: mr?.url ?? `https://${input.host}/${project}/-/merge_requests`,
+      linkText: mr ? `Open !${mr.iid}` : 'Open GitLab'
+    })
+  if (!isMerged) {
+    for (const mr of decidingMrs(mrs)) {
+      if (CI_NEEDS_PERSON[mr.ci]) need(URGENCY.ci, CI_NEEDS_PERSON[mr.ci], mr)
+      if (mr.conflict === 'yes') need(URGENCY.conflict, 'resolve conflict', mr)
+    }
+    for (const branch of branches) {
+      const item = branch.sync && syncNeed(branch.sync)
+      if (!item) continue
+      const on = local.length > 1 && branch.name ? ` on ${shortBranch(branch.name)}` : ''
+      need(item.urgency, item.text + on)
+    }
+    if (git?.dirty && view.checkout === 'ok') need(URGENCY.dirty, 'uncommitted files')
+    if (mrs.length === 0 && !lookupFailed) need(URGENCY.noMr, 'no MR')
+    const drafts = mrs.filter((mr) => mr.state === 'open' && mr.draft)
+    if (stage === 'code') for (const mr of drafts) need(URGENCY.draft, `!${mr.iid} is a draft`, mr)
+  }
+  for (const mr of mrs) {
+    const keys = input.keys.findIn(mr.title)
+    if (mr.state === 'open' && keys.length > 0 && !keys.includes(input.key)) {
+      need(URGENCY.title, `!${mr.iid} title says ${keys[0]}`, mr)
+    }
+  }
+  return { view, needs, openMrs: decidingMrs(mrs).filter((mr) => mr.state === 'open').length }
+}
+
+function nextStep(input: TicketInput, repos: RepoView[], needCount: number, openMrs: number): string {
+  if (input.searchFailure !== null || repos.some((repo) => repo.stage === null)) return 'GitLab data incomplete'
+  if (repos.length === 0) {
+    return input.record.ignoreRepos.length > 0 ? 'Every repo is ignored' : 'No branch or MR matches this ticket'
+  }
+  if (needCount > 0) return `Fix ${plural(needCount, 'item')} below`
+  const waiting = repos.filter((repo) => repo.stage === 'ci').length
+  if (waiting > 0) return `Wait for CI in ${plural(waiting, 'repo')}`
+  if (repos.every((repo) => repo.stage === 'merged')) return 'All merged'
+  const goal = `Get ${plural(openMrs, 'MR')} reviewed and merged`
+  if (input.record.mergeOrder.length === 0) return `${goal}; merge order not set`
+  const first = input.record.mergeOrder.find((name) =>
+    repos.some((repo) => repo.name === name && repo.stage !== 'merged')
+  )
+  return first ? `${goal}, starting with ${first}` : goal
+}
+
+export function buildTicket(input: TicketInput): TicketView {
+  const projects = new Set([
+    ...input.repos.filter((repo) => repo.branches.length > 0).map((repo) => repo.project),
+    ...input.mrs.map((mr) => mr.project)
+  ])
+  const built = [...projects].map((project) =>
+    buildRepo(
+      project,
+      input.repos.find((repo) => repo.project === project),
+      input.mrs.filter((mr) => mr.project === project),
+      input
+    )
+  )
+  const counted = built.filter(({ view }) => !view.ignored)
+  const repos = counted.map(({ view }) => view)
+  const known = repos.flatMap((repo) => repo.stage ?? [])
+  const isComplete = input.searchFailure === null && known.length === repos.length
+  const past = (stage: Stage) => known.filter((s) => STAGES.indexOf(s) > STAGES.indexOf(stage)).length
+  const needs = counted.flatMap((repo) => repo.needs)
+    .sort((a, b) => a.urgency - b.urgency || a.repo.localeCompare(b.repo))
+  const openMrs = counted.reduce((sum, repo) => sum + repo.openMrs, 0)
+
+  const isElsewhere = (repo: RepoView) => repo.checkout === 'other-branch' && repo.stage !== 'merged'
+  const rank = (repo: RepoView) => (repo.ignored ? 2 : isElsewhere(repo) ? 0 : 1)
+  const own = input.repos.flatMap((repo) => (repo.lastOwn ? { repo: repo.name, ...repo.lastOwn } : []))
+
+  return {
+    key: input.key,
+    stage: isComplete && known.length > 0 ? leastAdvanced(known) : null,
+    counts: {
+      total: repos.length,
+      code: past('code'),
+      ci: past('ci'),
+      merged: known.filter((stage) => stage === 'merged').length,
+      unknown: repos.length - known.length
+    },
+    rightBranch: repos.filter((repo) => repo.checkout === 'ok').length,
+    next: nextStep(input, repos, needs.length, openMrs),
+    needs: needs.map(({ urgency: _, ...need }) => need),
+    repos: built.map(({ view }) => view).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)),
+    lastWork: own.sort((a, b) => b.at - a.at)[0] ?? null,
+    record: input.record,
+    problems: [
+      ...input.problems,
+      ...(input.searchFailure === null ? [] : [`GitLab: ${input.searchFailure}`]),
+      ...built.flatMap(({ view }, i) => {
+        const reason = input.projectFailures[[...projects][i]]
+        return reason && reason !== input.searchFailure ? [`${view.name}: ${reason}`] : []
+      }),
+      ...input.record.mergeOrder
+        .filter((name) => !built.some(({ view }) => view.name === name))
+        .map((name) => `Merge order names "${name}", which is not in this ticket`)
+    ],
+    readAt: input.now
+  }
+}

@@ -1,0 +1,133 @@
+import { assert, mockHost, mount, test } from 'orca/testing'
+import { EMPTY_RECORD, NOW, SAMPLE } from './fixture'
+import * as panel from './panel'
+import type { TicketRecord, TicketView } from './protocol'
+
+const LIST = [{ key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
+  { key: 'OPS-33', repoCount: 1, lastCommitAt: 0, latestRepo: 'reports', stalled: true }]
+
+const tick = () => new Promise((done) => setTimeout(done, 20))
+
+function start(options: { branch?: string; settings?: Record<string, string>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+  const asked: string[] = []
+  const saved: TicketRecord[] = []
+  const context = options.branch ? { workspaceId: 'w', branch: options.branch, displayName: 'w', terminals: [] } : null
+  const host = mockHost({
+    settings: { ticketPrefixes: 'APP, OPS', ...options.settings },
+    results: { 'workspace.readContext': context, 'shell.openExternal': { opened: true } },
+    requests: {
+      'tickets.list': () => ({ tickets: LIST, problems: [] }),
+      'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
+      'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
+    }
+  })
+  return { host, asked, saved, view: mount(panel, { host }) }
+}
+
+test('lists tickets when the workspace has none, and opens one', async () => {
+  const s = start({ branch: 'master' })
+  const view = await s.view
+  assert.ok(view.find({ label: 'OPS-33' }))
+  assert.deepEqual(s.asked, [])
+  await view.press({ label: 'APP-179' })
+  assert.deepEqual(s.asked, ['APP-179'])
+  assert.ok(view.find({ text: 'Fix 1 item below' }))
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('opens the ticket of the focused workspace', async () => {
+  const s = start({ branch: 'feature/APP-102-long' })
+  const view = await s.view
+  assert.deepEqual(s.asked, ['APP-102'])
+  await view.unmount()
+})
+test('follows the workspace to another ticket but not on every workspace event', async () => {
+  const s = start({ branch: 'feature/APP-102-long' })
+  const view = await s.view
+  const context = (branch: string) => ({ context: { workspaceId: 'w', branch, displayName: 'w', terminals: [] } })
+  await view.press({ text: 'All tickets' })
+  await view.emit('workspace.changed', context('feature/APP-102-long'))
+  assert.ok(view.find({ label: 'OPS-33' }), 'stays on the list the person chose')
+  await view.emit('workspace.changed', context('feature/APP-179-x'))
+  assert.deepEqual(s.asked, ['APP-102', 'APP-179'])
+  await view.unmount()
+})
+test('opens the MR page of an item that needs the person', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.press({ text: 'Open GitLab' })
+  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/g/billing/-/merge_requests' }])
+  await view.unmount()
+})
+test('adds a note', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.type({ label: 'New note' }, 'Ask about tax', { submit: true })
+  assert.deepEqual(s.saved, [{ ...EMPTY_RECORD, notes: ['Ask about tax'] }])
+  assert.ok(view.find({ text: 'Ask about tax' }))
+  await view.unmount()
+})
+test('records a decision with its date', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.type({ label: 'Question' }, 'Release together?')
+  await view.type({ label: 'Answer' }, 'Yes', { submit: true })
+  const [decision] = s.saved[0].decisions
+  assert.deepEqual([decision.question, decision.answer], ['Release together?', 'Yes'])
+  assert.match(decision.date, /^\d{4}-\d{2}-\d{2}$/)
+  await view.unmount()
+})
+test('sets the merge order, one repo per line', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.toggle({ label: 'Merge order and ignored repos' })
+  await view.type({ label: 'Merge order' }, ' b \n\na', { replace: true })
+  await view.press({ text: 'Save order' })
+  assert.deepEqual(s.saved[0].mergeOrder, ['b', 'a'])
+  await view.unmount()
+})
+test('ignores a repo', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.toggle({ label: 'Merge order and ignored repos' })
+  await view.toggle({ label: 'Ignore billing-service' })
+  assert.deepEqual(s.saved[0].ignoreRepos, ['billing-service'])
+  await view.unmount()
+})
+test('shows why a ticket could not be read, and tries again', async () => {
+  let isBroken = true
+  const s = start({ branch: 'feature/APP-179-x', ticket: () => { if (isBroken) throw new Error('disk on fire'); return SAMPLE } })
+  const view = await s.view
+  assert.ok(view.find({ text: /disk on fire/ }))
+  isBroken = false
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ text: 'Fix 1 item below' }))
+  assert.equal(view.find({ text: /disk on fire/ }), null)
+  await view.unmount()
+})
+test('a slow answer for a ticket the person left is dropped', async () => {
+  let finishSlow = (_: TicketView) => {}
+  const s = start({ ticket: (key) => key === 'APP-179' ? new Promise((done) => { finishSlow = done }) : { ...SAMPLE, key } })
+  const view = await s.view
+  // Not awaited: an act resolves only once every answer is in, and this one is held back.
+  const acts = [view.press({ label: 'APP-179' })]
+  await tick()
+  acts.push(view.press({ text: 'All tickets' }))
+  await tick()
+  acts.push(view.press({ label: 'OPS-33' }))
+  await tick()
+  finishSlow({ ...SAMPLE, next: 'stale answer' })
+  await Promise.all(acts)
+  assert.deepEqual(s.asked, ['APP-179', 'OPS-33'])
+  assert.equal(view.find({ text: 'stale answer' }), null)
+  assert.ok(view.find({ text: 'Fix 1 item below' }))
+  await view.unmount()
+})
+test('says what to set before any prefix is set', async () => {
+  const s = start({ branch: 'feature/APP-179-x', settings: { ticketPrefixes: '' } })
+  const view = await s.view
+  assert.deepEqual(s.asked, [])
+  assert.ok(view.find({ text: /Ticket prefixes/ }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
