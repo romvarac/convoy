@@ -32,13 +32,14 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 - Orca 1.4.300 or later, and `git` 2.40 or later
 - [`glab`](https://gitlab.com/gitlab-org/cli), signed in to your GitLab (`glab auth status`)
 - Ticket keys in branch names, such as `feature/APP-179-checkout`
+- Optional, for Jira Cloud: [`acli`](https://developer.atlassian.com/cloud/acli/), signed in with `acli jira auth login --web`
 
 ## Add it to Orca
 
-Current version: [v0.6.1](https://github.com/romvarac/convoy/releases/tag/v0.6.1)
+Current version: [v0.7.0](https://github.com/romvarac/convoy/releases/tag/v0.7.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.6.1
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.7.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -72,6 +73,8 @@ Then fill in Settings → Plugins → Convoy:
 - **"3 commits not in …dev"** compares your local branch with the most recently used dev branch, as of your last
   fetch. Merging the release branch in counts as one commit.
 - **"dev CI passed"** is about the newest commit on that dev branch, whoever pushed it.
+- **Finished tickets** are left out of the list when `acli` is installed and the ticket page address is that of
+  Jira Cloud (`https://….atlassian.net/browse/`). Finished is any status Jira counts as done. Convoy only reads Jira.
 - **The ticket list** names a ticket after the words that follow the key in most of its branch names, and has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.
 - **Stalled** means no commit for more than 3 days.
 - **`?`** means GitLab could not be read or has not decided yet. It is never shown as "no MR".

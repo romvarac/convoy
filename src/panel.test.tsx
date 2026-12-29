@@ -2,14 +2,14 @@ import { settings } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES, sampleRepo } from './fixture'
 import * as panel from './panel'
-import type { TicketRecord, TicketView } from './protocol'
+import type { TicketListItem, TicketRecord, TicketView } from './protocol'
 
-const LIST = [{ key: 'APP-179', name: '', repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
-  { key: 'OPS-33', name: 'sales reports', repoCount: 1, lastCommitAt: 0, latestRepo: 'reports', stalled: true }]
+const LIST: TicketListItem[] = [{ key: 'APP-179', name: '', status: null, repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
+  { key: 'OPS-33', name: 'sales reports', status: null, repoCount: 1, lastCommitAt: 0, latestRepo: 'reports', stalled: true }]
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; doneCount?: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
@@ -25,7 +25,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
     settings: { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main', ...options.settings },
     results: { 'workspace.readContext': context, 'shell.openExternal': { opened: true } },
     requests: {
-      'tickets.list': () => ({ tickets: LIST, olderCount: 0, problems: [], ...options.list }),
+      'tickets.list': () => ({ tickets: LIST, olderCount: 0, doneCount: 0, problems: [], ...options.list }),
       'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
       'ticket.fetch': ({ key }) => { fetched.push(key); return { problems: options.fetchProblems ?? [] } },
       'repo.changes': ({ repo }) => {
@@ -685,4 +685,21 @@ test('points to the editor while conflicts are left, and to finishing after that
   }
   assert.deepEqual(await brightOf(['a.go']), ['solid', 'outline'])
   assert.deepEqual(await brightOf([]), ['outline', 'solid'])
+})
+test('shows the Jira status of a ticket in place of the guess that it stalled', async () => {
+  const [, old] = LIST
+  const tickets = [{ ...old, status: { name: 'In Review', stage: 'started' as const } }, { ...old, key: 'OPS-34', status: { name: 'To Do', stage: 'new' as const } }]
+  const view = await start({ branch: 'master', list: { tickets } }).view
+  assert.equal(view.find({ text: 'In Review', type: 'Text' })?.props.tone, 'warning')
+  assert.ok(view.find({ text: 'To Do', type: 'Text' }))
+  assert.equal(view.find({ text: 'stalled' }), null)
+  await view.unmount()
+})
+test('says how many finished tickets the list leaves out', async () => {
+  const view = await start({ branch: 'master', list: { doneCount: 6 } }).view
+  assert.ok(view.find({ text: '6 tickets are finished in Jira and not shown.' }))
+  await view.unmount()
+  const none = await start({ branch: 'master', list: { tickets: [], doneCount: 1 } }).view
+  assert.ok(none.find({ label: 'No open tickets' }) ?? none.find({ text: /No open tickets/ }))
+  await none.unmount()
 })

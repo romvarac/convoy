@@ -117,10 +117,15 @@ export type TicketView = {
 /** Three sprints of two weeks. */
 export const LISTED_WEEKS = 6
 
+/** In Jira. `name` is the team's own word, and `stage` what Jira counts it as. */
+export type TicketStatus = { name: string; stage: 'new' | 'started' | 'done' }
+
 export type TicketListItem = {
   key: string
-  /** From its branch names; empty when they have only the key. */
+  /** From its branch names, or else its title in Jira; empty when neither is known. */
   name: string
+  /** Null when Jira was not read or does not have it. */
+  status: TicketStatus | null
   repoCount: number
   lastCommitAt: number
   latestRepo: string
@@ -130,7 +135,7 @@ export type TicketListItem = {
 declare module 'orca' {
   interface PluginRequests {
     /** Tickets with a local branch and a recent commit; `olderCount` are left out. Git only, no GitLab calls. */
-    'tickets.list': { output: { tickets: TicketListItem[]; olderCount: number; problems: string[] } }
+    'tickets.list': { output: { tickets: TicketListItem[]; olderCount: number; doneCount: number; problems: string[] } }
     /** Updates `origin/*` in the ticket's repos: never a branch or a file. */
     'ticket.fetch': { input: { key: string }; output: { problems: string[] } }
     'repo.changes': { input: { key: string; repo: string }; output: { branches: BranchChanges[] } }

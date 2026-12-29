@@ -3,10 +3,11 @@ import { realpath } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { openEditor } from './exec'
+import { openEditor, ToolError } from './exec'
 import { ConflictError, fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, pushBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 import { readMrs, readPipeline, type Get } from './gitlab'
 import type { Config } from './config'
+import { isJiraAddress, readJiraTickets, type JiraTicket, type SearchJira } from './jira'
 import type { TicketKeys } from './keys'
 import { type MergeAnswer, LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
 import { cancelMerge, finishMerge, readMerge, startMerge } from './resolve'
@@ -19,6 +20,7 @@ export type Deps = {
   /** Folder that holds one JSON file per ticket. */
   records: string
   getFrom: (host: string) => Get
+  searchJira: SearchJira
   now: () => number
 }
 
@@ -53,8 +55,18 @@ function mostCommon(names: string[]): string {
   return names.reduce((best, name) => (countOf(name) > countOf(best) ? name : best), names[0] ?? '')
 }
 
-async function listTickets({ loadConfig, now }: Deps): Promise<PluginRequests['tickets.list']['output']> {
-  const { root, keys } = await loadConfig()
+/** Jira is optional: without it, or when it cannot be read, the list still has every ticket. */
+async function askJira(search: SearchJira, keys: string[]): Promise<{ inJira: Map<string, JiraTicket>; problems: string[] }> {
+  try {
+    return { inJira: await readJiraTickets(search, keys), problems: [] }
+  } catch (error) {
+    const isMissing = error instanceof ToolError && error.code === 'ENOENT'
+    return { inJira: new Map(), problems: isMissing ? [] : [`Jira: ${(error as Error).message}. Finished tickets are listed too`] }
+  }
+}
+
+async function listTickets({ loadConfig, searchJira, now }: Deps): Promise<PluginRequests['tickets.list']['output']> {
+  const { root, keys, ticketUrl } = await loadConfig()
   const { found, problems } = await readAll(root, (path) => readBranchKeys(path, keys))
   const tickets = new Map<string, TicketListItem>()
   const names = new Map<string, string[]>()
@@ -67,6 +79,7 @@ async function listTickets({ loadConfig, now }: Deps): Promise<PluginRequests['t
       tickets.set(key, {
         key,
         name: mostCommon(names.get(key) ?? []),
+        status: null,
         repoCount: (seen?.repoCount ?? 0) + 1,
         lastCommitAt: newest.lastCommitAt,
         latestRepo: newest.latestRepo,
@@ -75,7 +88,18 @@ async function listTickets({ loadConfig, now }: Deps): Promise<PluginRequests['t
     }
   }
   const recent = [...tickets.values()].filter((ticket) => now() - ticket.lastCommitAt <= LISTED_WEEKS * WEEK_MS)
-  return { tickets: recent.sort((a, b) => b.lastCommitAt - a.lastCommitAt), olderCount: tickets.size - recent.length, problems }
+  const jira = await askJira(searchJira, isJiraAddress(ticketUrl) ? recent.map(({ key }) => key) : [])
+  const listed = recent.map((ticket) => {
+    const known = jira.inJira.get(ticket.key)
+    return known ? { ...ticket, name: ticket.name || known.title, status: known.status } : ticket
+  })
+  const open = listed.filter(({ status }) => status?.stage !== 'done')
+  return {
+    tickets: open.sort((a, b) => b.lastCommitAt - a.lastCommitAt),
+    olderCount: tickets.size - recent.length,
+    doneCount: listed.length - open.length,
+    problems: [...problems, ...jira.problems]
+  }
 }
 
 export async function getTicket({ loadConfig, records, getFrom, now }: Deps, text: string): Promise<TicketView> {

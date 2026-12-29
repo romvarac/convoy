@@ -33,7 +33,7 @@ const BULK = {
 /** The open ticket; null shows the list. */
 const selected = atom<string | null>(null)
 const ticket = atom<TicketView | null>(null)
-const list = atom<{ tickets: TicketListItem[]; olderCount: number; problems: string[] } | null>(null)
+const list = atom<{ tickets: TicketListItem[]; olderCount: number; doneCount: number; problems: string[] } | null>(null)
 const isLoading = atom(false)
 const isFetching = atom(false)
 const fetchProblems = atom<string[]>([])
@@ -357,14 +357,16 @@ function Setup({ problems }: { problems: SettingProblem[] }) {
 function TicketList() {
   const value = read(list)
   if (!value) return null
-  const { olderCount } = value
+  const { olderCount, doneCount } = value
   const older = `${olderCount} older ${olderCount === 1 ? 'ticket' : 'tickets'}, with no commit in ${LISTED_WEEKS} weeks, ${olderCount === 1 ? 'is' : 'are'} not shown.`
+  const done = `${doneCount} ${doneCount === 1 ? 'ticket is' : 'tickets are'} finished in Jira and not shown.`
+  const leftOut = [...(doneCount > 0 ? [done] : []), ...(olderCount > 0 ? [older] : [])]
   if (value.tickets.length === 0) {
     return (
       <Stack>
         <Problems items={value.problems} />
-        {olderCount > 0
-          ? <EmptyState title="No recent tickets" description={older} />
+        {leftOut.length > 0
+          ? <EmptyState title={doneCount > 0 ? 'No open tickets' : 'No recent tickets'} description={leftOut.join(' ')} />
           : <EmptyState title="No ticket branches" description="No local branch name has one of your ticket prefixes." />}
       </Stack>
     )
@@ -378,12 +380,13 @@ function TicketList() {
             description={`${item.repoCount} ${item.repoCount === 1 ? 'repo' : 'repos'} · ${item.latestRepo}`}>
             <Row gap="xs">
               <Text size="xs" muted><RelativeTime at={item.lastCommitAt} format="short" /></Text>
-              {item.stalled ? <Chip tone="warning">stalled</Chip> : null}
+              {item.status ? <Chip tone={item.status.stage === 'started' ? 'warning' : 'neutral'}>{item.status.name}</Chip>
+                : item.stalled ? <Chip tone="warning">stalled</Chip> : null}
             </Row>
           </ListItem>
         ))}
       </List>
-      {olderCount > 0 ? <Text size="xs" muted>{older}</Text> : null}
+      {leftOut.map((text) => <Text key={text} size="xs" muted>{text}</Text>)}
     </Stack>
   )
 }

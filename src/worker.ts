@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { parseConfig } from './config'
 import { glabGet } from './gitlab'
+import { acliSearch } from './jira'
 import { register } from './service'
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -11,6 +12,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     loadConfig: async () => parseConfig(await orca.settings.get(), homedir()),
     records: join(homedir(), '.local', 'share', 'convoy'),
     getFrom: glabGet,
+    searchJira: acliSearch,
     now: Date.now
   })
 }

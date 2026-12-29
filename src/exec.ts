@@ -16,7 +16,7 @@ export class ToolError extends Error {
 }
 
 /** Runs a tool without a shell. Rejects with a one-line reason fit for the panel. */
-export function run(tool: 'git' | 'glab', args: string[], cwd?: string, timeoutMs = TIMEOUT_MS): Promise<string> {
+export function run(tool: 'git' | 'glab' | 'acli', args: string[], cwd?: string, timeoutMs = TIMEOUT_MS): Promise<string> {
   const env = {
     ...process.env,
     PATH: searchPath(),
@@ -43,7 +43,9 @@ function reasonOf(tool: string, error: Error & { code?: unknown; killed?: boolea
   if (error.code === 'ENOENT') return `${tool} was not found`
   if (error.killed) return `${tool} took longer than ${timeoutMs / 1000} s`
   // A refused push starts with the address, and GitLab puts its reason between empty lines and rulers.
-  const lines = stderr.split('\n').map((line) => line.replace(/^remote:/, '').trim())
+  // acli marks its error with a cross, and may print a hint about a newer tool first.
+  const text = tool === 'acli' ? stderr.slice(Math.max(0, stderr.indexOf('✗'))).replace(/^✗ (Error: )?/, '') : stderr
+  const lines = text.split('\n').map((line) => line.replace(/^remote:/, '').trim())
     .filter((line) => line && line !== 'ERROR' && !/^(=+$|To )/.test(line))
   return (lines[0] ?? error.message).slice(0, REASON_MAX_LENGTH)
 }
