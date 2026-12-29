@@ -12,6 +12,8 @@ const ORIGIN = 'refs/remotes/origin/'
 const FETCH_TIMEOUT_MS = 45_000
 // Long, as stopping git halfway would leave files of both branches.
 const CHANGE_TIMEOUT_MS = 60_000
+// By default git replaces an ignored file, such as a local .env, without a word.
+const KEEP_IGNORED = '--no-overwrite-ignore'
 const SKIPPED_FOLDERS = new Set(['node_modules'])
 
 /** Repos up to two folders below `root`. */
@@ -238,7 +240,7 @@ export async function readDiff(
 export async function switchBranch(path: string, branch: string): Promise<void> {
   await requireSafeSettings(path, 'switched')
   if (await readStatus(path)) throw new Error('not switched: this repo has uncommitted files')
-  await run('git', ['switch', '--quiet', '--no-guess', '--no-recurse-submodules', branch], path, CHANGE_TIMEOUT_MS)
+  await run('git', ['switch', '--quiet', '--no-guess', '--no-recurse-submodules', KEEP_IGNORED, branch], path, CHANGE_TIMEOUT_MS)
 }
 
 /** Only ever moves forward. Git itself refuses when that would overwrite an uncommitted file. */
@@ -249,5 +251,5 @@ export async function pullBranch(path: string, branch: string): Promise<void> {
   const target = `${ORIGIN}${branch}`
   const own = Number(await run('git', ['rev-list', '--count', `${target}..HEAD`], path))
   if (own > 0) throw new Error(`not pulled: the branch has ${own} commit${own === 1 ? '' : 's'} that GitLab does not have`)
-  await run('git', ['merge', '--ff-only', '--quiet', '--no-autostash', '--no-verify-signatures', target], path, CHANGE_TIMEOUT_MS)
+  await run('git', ['merge', '--ff-only', '--quiet', '--no-autostash', '--no-verify-signatures', KEEP_IGNORED, target], path, CHANGE_TIMEOUT_MS)
 }

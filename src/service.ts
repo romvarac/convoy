@@ -147,6 +147,8 @@ async function openFile(orca: OrcaWorkerApi, config: Config, repo: string, file:
 async function openTerminal(orca: OrcaWorkerApi, config: Config, repo: string): Promise<void> {
   const path = await findRepo(config, repo)
   const { id: workspaceId } = await findWorkspace(orca, path, config)
+  // The terminal acts on control characters even inside quotes, and shells differ on backslashes.
+  if (/[\\\p{Cc}]/u.test(path)) throw new Error(`${repo} cannot be opened in a terminal: its folder name has unusual characters`)
   const command = `cd '${path.replaceAll("'", "'\\''")}'`
   const { terminalId } = await orca.host.call('terminal.create', { workspaceId, title: repo, command })
   await orca.host.call('terminal.focus', { terminalId })

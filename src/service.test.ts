@@ -126,3 +126,11 @@ test('says which folder to open in Orca when no workspace holds the repo', async
   const worker = await s.start()
   await assert.rejects(() => worker.request('repo.openTerminal', { repo: 'a' }), /Add .*code to Orca/)
 })
+for (const name of ['a\nb', 'a\u0003b', 'a\\', 'a\u009bb']) {
+  test(`types no command for a repo folder named ${JSON.stringify(name)}`, async () => {
+    const s = setup({ [name]: 'feature/APP-1' })
+    const worker = await s.start()
+    await assert.rejects(() => worker.request('repo.openTerminal', { repo: name }), /cannot be opened in a terminal/)
+    assert.deepEqual(s.host.callsOf('terminal.create'), [])
+  })
+}
