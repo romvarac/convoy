@@ -3,7 +3,7 @@ import {
   ListItem, on, plugin, Progress, read, RelativeTime, Row, set, settings, shell, Spinner, Stack, Text, Textarea, type PanelContext
 } from 'orca'
 import { describeBranch, describeCheckout, shortBranch } from './describe'
-import { parsePrefixes } from './config'
+import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
 import type { NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView } from './protocol'
 
@@ -17,6 +17,8 @@ const ticket = atom<TicketView | null>(null)
 const list = atom<{ tickets: TicketListItem[]; problems: string[] } | null>(null)
 const isLoading = atom(false)
 const failure = atom<string | null>(null)
+/** Settings to fill in before anything can be read. */
+const missing = atom<SettingProblem[]>([])
 const newNote = atom('')
 const question = atom('')
 const answer = atom('')
@@ -67,17 +69,32 @@ function follow(branch: string | undefined): boolean {
   return true
 }
 
+/** Leaves whatever was open, and drops its answer if it is still on the way. */
+function showSetup(): void {
+  latestLoad++
+  set(selected, null)
+  set(ticket, null)
+  set(list, null)
+  set(failure, null)
+  set(isLoading, false)
+}
+
 async function start(): Promise<void> {
   followedKey = null
-  keys = ticketKeys(parsePrefixes(await settings.get('ticketPrefixes')))
+  const values = await settings.get()
+  const problems = settingProblems(values)
+  set(missing, problems)
+  if (problems.length > 0) return showSetup()
+  keys = parseConfig(values, '').keys
   const context = await host.call('workspace.readContext')
   if (!follow(context?.branch) && read(selected) === null) await load()
 }
 
+const restart = () => start().catch((error: Error) => set(failure, error.message))
+
 export function setup(ctx: PanelContext): void {
-  const restart = () => void start().catch((error: Error) => set(failure, error.message))
-  restart()
-  ctx.subscriptions.push(settings.onDidChange(restart))
+  void restart()
+  ctx.subscriptions.push(settings.onDidChange(() => void restart()))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => void follow(context?.branch)))
 }
 
@@ -125,6 +142,20 @@ function Problems({ items }: { items: string[] }) {
   return (
     <Callout tone="warning" title="Some data is missing">
       <Stack gap="xs">{items.map((item) => <Text key={item} size="xs">{item}</Text>)}</Stack>
+    </Callout>
+  )
+}
+
+function Setup({ problems }: { problems: SettingProblem[] }) {
+  return (
+    <Callout tone="accent" title="Set up Convoy">
+      <Stack gap="sm">
+        <Text size="xs">Open Settings → Plugins → Convoy and fill in:</Text>
+        {problems.map(({ title, hint }) => (
+          <Stack key={title} gap="none"><Text weight="medium">{title}</Text><Text size="xs" muted>{hint}</Text></Stack>
+        ))}
+        <Text size="xs" muted>Check the GitLab host and release branch there too.</Text>
+      </Stack>
     </Callout>
   )
 }
@@ -297,14 +328,16 @@ export default function Panel() {
   const key = read(selected)
   const view = read(ticket)
   const error = read(failure)
+  const problems = read(missing)
   const isBusy = read(isLoading)
   const isEmpty = key === null ? read(list) === null : view === null
   return (
     <Stack gap="md">
       <Row justify="between">
         {key === null ? <Heading level={2}>Tickets</Heading> : <Button size="sm" variant="ghost" onPress={() => open(null)}>All tickets</Button>}
-        <IconButton icon="refresh" label="Refresh" variant="ghost" size="sm" disabled={isBusy} onPress={load} />
+        <IconButton icon="refresh" label="Refresh" variant="ghost" size="sm" disabled={isBusy} onPress={problems.length > 0 ? restart : load} />
       </Row>
+      {problems.length > 0 ? <Setup problems={problems} /> : null}
       {error ? <Callout tone="danger" title="Something went wrong">{error}</Callout> : null}
       {isBusy && isEmpty ? <Box padding="md"><Spinner label={key === null ? 'Reading branches' : `Reading ${key}`} /></Box> : null}
       {key === null ? <TicketList /> : view ? <Ticket view={view} /> : null}

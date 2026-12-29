@@ -14,10 +14,10 @@ Convoy never changes a repo or GitLab. It writes only your notes, to
 
 ## Add it to Orca
 
-Current version: [v0.1.2](https://github.com/romvarac/convoy/releases/tag/v0.1.2)
+Current version: [v0.1.3](https://github.com/romvarac/convoy/releases/tag/v0.1.3)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.2
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.3
 ```
 
 Convoy runs its own code as your user, and reads your Orca projects, workspaces and terminals. So Orca

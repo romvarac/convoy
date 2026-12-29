@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { parseConfig, parsePrefixes } from './config'
+import { parseConfig, settingProblems } from './config'
 
 const GOOD = { reposFolder: '~/code', gitlabHost: 'gitlab.example.com', ticketPrefixes: 'app, OPS', releaseBranch: 'main' }
 
@@ -23,5 +23,12 @@ test('refuses values that glab or git would read as an option', () => {
   assert.throws(() => parseConfig({ ...GOOD, releaseBranch: '-x' }, '/h'), /Release branch/)
 })
 test('refuses a prefix that is not letters and digits', () => {
-  assert.throws(() => parsePrefixes('APP, .*'), /Ticket prefixes/)
+  assert.throws(() => parseConfig({ ...GOOD, ticketPrefixes: 'APP, .*' }, '/h'), /Ticket prefixes/)
+})
+test('lists every setting that still needs a value', () => {
+  const titles = settingProblems({ reposFolder: '', ticketPrefixes: '', gitlabHost: 'gitlab.com', releaseBranch: 'main' }).map((p) => p.title)
+  assert.deepEqual(titles, ['Repos folder', 'Ticket prefixes'])
+})
+test('lists nothing when the settings are complete', () => {
+  assert.deepEqual(settingProblems(GOOD), [])
 })

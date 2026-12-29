@@ -1,3 +1,4 @@
+import { settings } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { EMPTY_RECORD, NOW, SAMPLE } from './fixture'
 import * as panel from './panel'
@@ -13,7 +14,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; ti
   const saved: TicketRecord[] = []
   const context = options.branch ? { workspaceId: 'w', branch: options.branch, displayName: 'w', terminals: [] } : null
   const host = mockHost({
-    settings: { ticketPrefixes: 'APP, OPS', ...options.settings },
+    settings: { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main', ...options.settings },
     results: { 'workspace.readContext': context, 'shell.openExternal': { opened: true } },
     requests: {
       'tickets.list': () => ({ tickets: LIST, problems: [] }),
@@ -99,6 +100,7 @@ test('shows why a ticket could not be read, and tries again', async () => {
   const s = start({ branch: 'feature/APP-179-x', ticket: () => { if (isBroken) throw new Error('disk on fire'); return SAMPLE } })
   const view = await s.view
   assert.ok(view.find({ text: /disk on fire/ }))
+  assert.ok(view.find({ label: 'Something went wrong' }))
   isBroken = false
   await view.press({ label: 'Refresh' })
   assert.ok(view.find({ text: 'Fix 1 item below' }))
@@ -123,11 +125,38 @@ test('a slow answer for a ticket the person left is dropped', async () => {
   assert.ok(view.find({ text: 'Fix 1 item below' }))
   await view.unmount()
 })
-test('says what to set before any prefix is set', async () => {
+test('asks for the missing settings calmly before anything is set', async () => {
+  const s = start({ branch: 'feature/APP-179-x', settings: { reposFolder: '', ticketPrefixes: '' } })
+  const view = await s.view
+  assert.ok(view.find({ label: 'Set up Convoy' }))
+  assert.ok(view.find({ text: 'Repos folder' }))
+  assert.ok(view.find({ text: 'Ticket prefixes' }))
+  assert.equal(view.find({ label: 'Something went wrong' }), null)
+  assert.deepEqual(s.asked, [])
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('asks only for the setting that is still missing', async () => {
+  const s = start({ settings: { ticketPrefixes: '' } })
+  const view = await s.view
+  assert.ok(view.find({ text: 'Ticket prefixes' }))
+  assert.equal(view.find({ text: 'Repos folder' }), null)
+  await view.unmount()
+})
+test('still asks after Refresh when nothing was set', async () => {
+  const s = start({ settings: { ticketPrefixes: '' } })
+  const view = await s.view
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ label: 'Set up Convoy' }))
+  assert.equal(view.find({ label: 'Something went wrong' }), null)
+  await view.unmount()
+})
+test('opens the ticket by itself once the settings are complete', async () => {
   const s = start({ branch: 'feature/APP-179-x', settings: { ticketPrefixes: '' } })
   const view = await s.view
-  assert.deepEqual(s.asked, [])
-  assert.ok(view.find({ text: /Ticket prefixes/ }))
-  assert.deepEqual(view.errors, [])
+  await settings.set('ticketPrefixes', 'APP')
+  await view.settled()
+  assert.equal(view.find({ label: 'Set up Convoy' }), null)
+  assert.deepEqual([...new Set(s.asked)], ['APP-179'])
   await view.unmount()
 })

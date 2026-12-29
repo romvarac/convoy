@@ -2,13 +2,14 @@
 import { defineCheck } from 'orca/testing'
 import { EMPTY_RECORD, NOW, SAMPLE } from './fixture'
 
-const settings = { reposFolder: '~/code', ticketPrefixes: 'APP, OPS' }
+const settings = { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main' }
 
 const onBranch = (branch: string) => ({
   'workspace.readContext': { workspaceId: 'w', branch, displayName: 'w', terminals: [] }
 })
 
 export default defineCheck({
+  setup: { settings: { ...settings, reposFolder: '', ticketPrefixes: '' }, results: onBranch('master') },
   list: {
     settings, results: onBranch('master'),
     requests: { 'tickets.list': () => ({ problems: [], tickets: [
