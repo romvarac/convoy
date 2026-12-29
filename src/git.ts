@@ -4,14 +4,9 @@ import { readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { run } from './exec'
 import type { Config } from './config'
-import type { TicketKeys } from './keys'
+import { DEV_ENDINGS, devEnding, isDevName, type TicketKeys } from './keys'
 import type { BranchChanges, ChangedFile } from './protocol'
 import type { GitBranch, GitRepo } from './rules'
-
-/** How dev branches end, the likelier first: `shop-dev`, `shopdev` or `deploy-test`, but not `latest`. */
-const DEV_ENDINGS = ['dev', '-test']
-const devEnding = (name: string) => DEV_ENDINGS.findIndex((ending) => name.endsWith(ending))
-const isDevName = (name: string) => devEnding(name) !== -1
 
 export const LOCAL = 'refs/heads/'
 export const ORIGIN = 'refs/remotes/origin/'

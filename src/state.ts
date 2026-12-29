@@ -35,7 +35,7 @@ export const devToConfirm = atom<string | null>(null)
 type Conflict = { branch: string; dev: string | null }
 export const conflictFound = atom<(Conflict & { message: string }) | null>(null)
 export const showsAllDev = atom(false)
-/** An action is changing files, so no other may start. */
+/** An action or a fetch is changing a repo, so no other may start. */
 export const isActing = atom(false)
 export type BulkKind = 'switch' | 'latest' | 'push'
 export type BulkTarget = { repo: string; branch: string; detail?: string }
@@ -126,18 +126,20 @@ export function showFile(branch: string, path: string): Promise<void> {
   return askRepo(() => plugin.request('repo.diff', input), (answer) => set(diff, answer))
 }
 
-/** Runs an action on the open repo; `isChange`: it alters the repo, so everything is read again. */
-export async function act(action: () => Promise<MergeAnswer | { done: true }>, isChange: boolean, conflict: Conflict | null = null): Promise<void> {
-  if (read(isActing)) return
+/** Runs an action on the open repo; `isChange`: it alters the repo, so everything is read again. True when it did what was asked. */
+export async function act(action: () => Promise<MergeAnswer | { done: true }>, isChange: boolean, conflict: Conflict | null = null): Promise<boolean> {
+  if (read(isActing)) return false
   set(isActing, true)
   set(repoNotice, null)
   set(devToConfirm, null)
   set(conflictFound, null)
+  let isAnswered = false
   let isDone = false
   // Noted here, as the answer is not shown when the repo was closed meanwhile.
   await askRepo(async () => {
     const answer = await action()
-    isDone = true
+    isAnswered = true
+    isDone = !('hasConflict' in answer && answer.hasConflict)
     return answer
   }, (answer) => {
     if (!('message' in answer)) return
@@ -145,7 +147,13 @@ export async function act(action: () => Promise<MergeAnswer | { done: true }>, i
     else set(repoNotice, answer.message)
   })
   set(isActing, false)
-  if (isDone && isChange) await load()
+  if (isAnswered && isChange) await load()
+  return isDone
+}
+
+/** After `work`, which pushes when it succeeds. */
+async function andExpectCi(key: string, work: Promise<boolean>): Promise<void> {
+  if (await work && read(selected) === key) expectCi()
 }
 
 export const changeOptions = { timeoutMs: FETCH_TIMEOUT_MS }
@@ -158,11 +166,11 @@ export const pull = (key: string, repo: string, branch: string) =>
   act(() => plugin.request('repo.pull', { key, repo, branch }, changeOptions), true)
 
 export const push = (key: string, repo: string, branch: string) =>
-  act(() => plugin.request('repo.push', { key, repo, branch }, changeOptions), true).then(expectCi)
+  andExpectCi(key, act(() => plugin.request('repo.push', { key, repo, branch }, changeOptions), true))
 export const getLatest = (key: string, repo: string, branch: string) =>
   act(() => plugin.request('repo.getLatest', { key, repo, branch }, changeOptions), true, { branch, dev: null })
 export const mergeToDev = (key: string, repo: string, branch: string, dev: string) =>
-  act(() => plugin.request('repo.mergeToDev', { key, repo, branch, dev }, changeOptions), true, { branch, dev }).then(expectCi)
+  andExpectCi(key, act(() => plugin.request('repo.mergeToDev', { key, repo, branch, dev }, changeOptions), true, { branch, dev }))
 /** Opens the repo first, as the answer is shown inside it. */
 export const actIn = (repo: string, action: Parameters<typeof act>[0], isChange: boolean) => {
   if (read(openRepo) !== repo) showRepo(repo)
@@ -171,7 +179,7 @@ export const actIn = (repo: string, action: Parameters<typeof act>[0], isChange:
 export const resolveConflict = (key: string, repo: string, { branch, dev }: Conflict) =>
   act(() => plugin.request('repo.resolve', { key, repo, branch, dev }, changeOptions), true)
 export const finishMerge = (key: string, repo: string, { branch, into }: MergeView) =>
-  actIn(repo, () => plugin.request('repo.finishMerge', { key, repo, branch, into }, changeOptions), true).then(expectCi)
+  andExpectCi(key, actIn(repo, () => plugin.request('repo.finishMerge', { key, repo, branch, into }, changeOptions), true))
 export const cancelMerge = (key: string, repo: string, { branch, into }: MergeView) =>
   actIn(repo, () => plugin.request('repo.cancelMerge', { key, repo, branch, into }, changeOptions), true)
 
@@ -240,6 +248,8 @@ export function setup(ctx: PanelContext): void {
 }
 
 export async function fetchRepos(key: string): Promise<void> {
+  if (read(isActing)) return
+  set(isActing, true)
   set(isFetching, true)
   set(fetchProblems, [])
   try {
@@ -251,6 +261,7 @@ export async function fetchRepos(key: string): Promise<void> {
     if (read(selected) === key) set(failure, (error as Error).message)
   } finally {
     set(isFetching, false)
+    set(isActing, false)
   }
 }
 

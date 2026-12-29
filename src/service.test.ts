@@ -150,10 +150,11 @@ test('does not merge one dev branch into another', async () => {
   const worker = await s.start()
   await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'feature/APP-1-dev', dev: 'shop-dev' }), /is itself a dev branch/)
 })
-test('pushes only a branch of the ticket, and no dev branch', async () => {
+test('pushes and updates only a branch of the ticket, and no dev branch', async () => {
   const worker = await setup({ a: 'feature/APP-1', b: 'feature/APP-1-dev' }).start()
   await assert.rejects(() => worker.request('repo.push', { key: 'APP-1', repo: 'a', branch: 'master' }), /not a branch of APP-1/)
   await assert.rejects(() => worker.request('repo.push', { key: 'APP-1', repo: 'b', branch: 'feature/APP-1-dev' }), /is itself a dev branch/)
+  await assert.rejects(() => worker.request('repo.getLatest', { key: 'APP-1', repo: 'b', branch: 'feature/APP-1-dev' }), /is itself a dev branch/)
 })
 test('lists only tickets with a commit in the last 6 weeks, and counts the older ones', async () => {
   const s = setup({ a: 'feature/APP-1', b: 'feature/APP-2', c: 'feature/APP-3', d: 'feature/APP-3' })

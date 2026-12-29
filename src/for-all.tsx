@@ -47,8 +47,8 @@ async function runForAll(key: string, kind: BulkKind, targets: BulkTarget[]): Pr
   }
   set(bulkProgress, null)
   set(isActing, false)
-  if (kind === 'push') expectCi()
   if (read(selected) !== key) return
+  if (kind === 'push' && items.some(({ isDone }) => isDone)) expectCi()
   set(bulkResults, { kind, items })
   await load()
 }

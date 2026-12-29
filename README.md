@@ -37,10 +37,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.8.1](https://github.com/romvarac/convoy/releases/tag/v0.8.1)
+Current version: [v0.8.2](https://github.com/romvarac/convoy/releases/tag/v0.8.2)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.1
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.2
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -67,6 +67,10 @@ Then fill in Settings → Plugins → Convoy:
 - **Pull and push counts** are from your last fetch. "Fetch needed" means GitLab has a commit your clone
   does not; press **Fetch**.
 - **Open comments** on an MR need you. An MR with a reviewer who has not approved it waits on others.
+- **Only MRs into the release branch count**, or into the branch of another ticket that yours is built on. Any other
+  is only shown with where it goes, such as "!7 into develop".
+- **Dev branches** are not the ticket's work, even when their name has its key: neither their commits nor their own
+  MR count. Where a repo has nothing else for the ticket, they do.
 - **New work after a merge** puts a merged repo back at Code until it has an MR.
 - **Changes** in an open repo are the commits on your local branch since it left the release branch.
   Uncommitted work is not included. A renamed file shows as deleted and new.

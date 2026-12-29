@@ -1,5 +1,5 @@
 // Turns what git and GitLab said into what the panel shows. No I/O here.
-import type { TicketKeys } from './keys'
+import { isDevName, type TicketKeys } from './keys'
 import type { BranchView, MrView, MergeView, NeedView, Pipeline, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView, DevBranch } from './protocol'
 
 export const STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000
@@ -42,6 +42,7 @@ export type Mr = {
   state: 'open' | 'merged'
   draft: boolean
   sourceBranch: string
+  targetBranch: string
   sha: string
   ci: string
   conflict: MrView['conflict']
@@ -120,9 +121,9 @@ function syncNeed(sync: Sync): { text: string; urgency: number } | null {
   return { text: parts.join(', '), urgency: sync.behind > 0 ? URGENCY.pull : URGENCY.push }
 }
 
-function viewMr(mr: Mr): MrView {
+function viewMr(mr: Mr, releaseBranch: string): MrView {
   const { iid, url, state, draft, ci, conflict, createdAt, review } = mr
-  return { iid, url, state, draft, ci, conflict, createdAt, review }
+  return { iid, url, state, draft, ci, conflict, createdAt, review, into: mr.targetBranch === releaseBranch ? null : mr.targetBranch }
 }
 
 /** Branches with commits made after the last merge, and no open merge request to carry them. */
@@ -134,10 +135,10 @@ function newWork(local: GitBranch[], mrs: Mr[]): GitBranch[] {
   return local.filter((branch) => branch.unreleasedAt !== null && branch.unreleasedAt > lastMergeAt && !hasOpenMr(branch))
 }
 
-function checkoutOf(git: GitRepo | undefined): RepoView['checkout'] {
+function checkoutOf(git: GitRepo | undefined, own: GitBranch[]): RepoView['checkout'] {
   if (!git) return 'not-cloned'
-  if (git.branches.length === 0) return 'no-local-branch'
-  return git.branches.some((branch) => branch.name === git.currentBranch) ? 'ok' : 'other-branch'
+  if (own.length === 0) return 'no-local-branch'
+  return own.some((branch) => branch.name === git.currentBranch) ? 'ok' : 'other-branch'
 }
 
 function devMergeOf({ project, branches, currentBranch, devBranches }: GitRepo, pipelines: TicketInput['devPipelines']): RepoView['devMerge'] {
@@ -148,19 +149,33 @@ function devMergeOf({ project, branches, currentBranch, devBranches }: GitRepo, 
   return { branch: branch.name, targets: devBranches, missing: branch.notInDev, pipeline: pipelines[project] ?? null }
 }
 
-function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: TicketInput) {
+/**
+ * The work of the ticket itself. A dev branch takes many tickets, so neither its commits nor its own merge
+ * request count, even when its name has the key. Where there is nothing else, it may be the ticket branch.
+ */
+function ownWork(git: GitRepo | undefined, mrs: Mr[], { releaseBranch, keys }: TicketInput): { branches: GitBranch[]; mrs: Mr[] } {
+  const isDev = (name: string) => isDevName(name) || (git?.devBranches.some((dev) => dev.name === name) ?? false)
+  // Work built on another ticket goes into that one's branch first. Any other branch, such as `develop`, releases nothing.
+  const isTicketBranch = (name: string) => keys.findIn(name).length > 0 && !isDev(name)
+  const all = { branches: git?.branches ?? [], mrs: mrs.filter((mr) => mr.targetBranch === releaseBranch || isTicketBranch(mr.targetBranch)) }
+  const own = { branches: all.branches.filter((branch) => !branch.isDev), mrs: all.mrs.filter((mr) => !isDev(mr.sourceBranch)) }
+  return own.branches.length + own.mrs.length > 0 ? own : all
+}
+
+function buildRepo(project: string, git: GitRepo | undefined, allMrs: Mr[], input: TicketInput) {
   const name = git?.name ?? project.slice(project.lastIndexOf('/') + 1)
+  const { branches: own, mrs } = ownWork(git, allMrs, input)
   // A search that failed may have hidden a merge request, so "none found" proves nothing.
   const lookupFailed = project in input.projectFailures || (input.searchFailure !== null && mrs.length === 0)
   const local = git?.branches ?? []
   const mrStage = repoStage(mrs, lookupFailed)
-  const unmergedWork = mrStage === 'merged' ? newWork(local, mrs) : []
+  const unmergedWork = mrStage === 'merged' ? newWork(own, mrs) : []
   const stage = unmergedWork.length > 0 ? 'code' : mrStage
   const isMerged = stage === 'merged'
 
   const newMrUrl = (branch: GitBranch) => {
     const hasOpenMr = mrs.some((mr) => mr.state === 'open' && mr.sourceBranch === branch.name)
-    if (stage === null || isMerged || hasOpenMr || branch.originSha === null || branch.unreleasedAt === null) return null
+    if (stage === null || isMerged || hasOpenMr || !own.includes(branch) || branch.originSha === null || branch.unreleasedAt === null) return null
     const query = new URLSearchParams({
       'merge_request[source_branch]': branch.name,
       'merge_request[target_branch]': input.releaseBranch
@@ -169,26 +184,27 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
   }
   const branches: BranchView[] = local.map((branch) => ({
     name: branch.name,
-    sync: isMerged ? null : branchSync(branch, mrs),
-    mrs: mrs.filter((mr) => mr.sourceBranch === branch.name).map(viewMr),
+    sync: isMerged ? null : branchSync(branch, allMrs),
+    mrs: allMrs.filter((mr) => mr.sourceBranch === branch.name).map((mr) => viewMr(mr, input.releaseBranch)),
     createMrUrl: newMrUrl(branch),
     isDev: branch.isDev,
     behindRelease: branch.behindRelease && !branch.isDev && !isMerged ? { name: input.releaseBranch, commits: branch.behindRelease } : null
   }))
-  const elsewhere = mrs.filter((mr) => !local.some((branch) => branch.name === mr.sourceBranch))
-  if (elsewhere.length > 0) branches.push({ name: null, sync: null, mrs: elsewhere.map(viewMr), createMrUrl: null, isDev: false, behindRelease: null })
+  const elsewhere = allMrs.filter((mr) => !local.some((branch) => branch.name === mr.sourceBranch) && (mrs.includes(mr) || mr.targetBranch !== input.releaseBranch))
+  if (elsewhere.length > 0) branches.push({ name: null, sync: null, mrs: elsewhere.map((mr) => viewMr(mr, input.releaseBranch)), createMrUrl: null, isDev: false, behindRelease: null })
 
-  const dates = [...local.map((branch) => branch.lastCommitAt), ...elsewhere.flatMap((mr) => mr.committedAt ?? [])]
+  const ownViews = branches.filter(({ name }) => own.some((branch) => branch.name === name))
+  const dates = [...own.map((branch) => branch.lastCommitAt), ...elsewhere.flatMap((mr) => mr.committedAt ?? [])]
   const lastCommitAt = dates.length > 0 ? Math.max(...dates) : null
   const view: RepoView = {
     name,
     ignored: input.record.ignoreRepos.includes(name),
-    checkout: checkoutOf(git),
+    checkout: checkoutOf(git, own),
     currentBranch: git?.currentBranch ?? null,
     dirty: git?.dirty ?? false,
     stage,
     lastCommitAt,
-    lastCommitUncertain: branches.some((branch) => branch.sync?.kind === 'fetch-needed'),
+    lastCommitUncertain: ownViews.some((branch) => branch.sync?.kind === 'fetch-needed'),
     stalled: !isMerged && lastCommitAt !== null && input.now - lastCommitAt > STALLED_AFTER_MS,
     branches,
     devMerge: git && !isMerged ? devMergeOf(git, input.devPipelines) : null,
@@ -216,17 +232,17 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
       if (isCiPending) waiting.push({ repo: name, text: `CI ${mr.ci.replaceAll('_', ' ')}`, since: null, ...linkTo(mr) })
     }
     for (const branch of unmergedWork) {
-      const on = local.length > 1 ? ` on ${shortBranch(branch.name)}` : ''
+      const on = own.length > 1 ? ` on ${shortBranch(branch.name)}` : ''
       needMr(`new work without an MR${on}`, newMrUrl(branch))
     }
-    for (const branch of branches) {
+    for (const branch of ownViews) {
       const item = branch.sync && syncNeed(branch.sync)
       if (!item) continue
-      const on = local.length > 1 && branch.name ? ` on ${shortBranch(branch.name)}` : ''
+      const on = own.length > 1 && branch.name ? ` on ${shortBranch(branch.name)}` : ''
       need(item.urgency, item.text + on)
     }
     if (git?.dirty && view.checkout === 'ok') need(URGENCY.dirty, 'uncommitted files')
-    if (mrs.length === 0 && !lookupFailed) needMr('no MR', branches.find((branch) => branch.createMrUrl)?.createMrUrl)
+    if (mrs.length === 0 && !lookupFailed) needMr(allMrs.some((mr) => mr.targetBranch !== input.releaseBranch) ? `no MR into ${input.releaseBranch}` : 'no MR', branches.find((branch) => branch.createMrUrl)?.createMrUrl)
     const drafts = mrs.filter((mr) => mr.state === 'open' && mr.draft)
     if (stage === 'code') for (const mr of drafts) need(URGENCY.draft, `!${mr.iid} is a draft`, mr)
   }

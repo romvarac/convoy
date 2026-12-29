@@ -55,7 +55,7 @@ function reviewFacts(review: MrView['review']): Fact[] {
 function openMrFacts(mr: MrView, now: number): Fact[] {
   const days = Math.floor((now - mr.createdAt) / DAY_MS)
   return [
-    { text: `!${mr.iid}${mr.draft ? ' draft' : ''}` },
+    { text: `!${mr.iid}${mr.draft ? ' draft' : ''}${mr.into === null ? '' : ` into ${shortBranch(mr.into)}`}` },
     ciFact(mr.ci),
     ...CONFLICT_FACTS[mr.conflict],
     ...reviewFacts(mr.review),
@@ -74,7 +74,7 @@ function syncFacts(sync: BranchView['sync']): Fact[] {
 }
 
 /** `isUncertain`: GitLab could not be read, so a missing merge request proves nothing. */
-export function branchFacts({ sync, mrs, behindRelease }: BranchView, now: number, isUncertain = false): Fact[] {
+export function branchFacts({ sync, mrs, isDev, behindRelease }: BranchView, now: number, isUncertain = false): Fact[] {
   const late: Fact[] = behindRelease ? [{ text: `${countCommits(behindRelease.commits)} behind ${behindRelease.name}`, tone: 'neutral' }] : []
   const facts = [...syncFacts(sync), ...late, ...mrs.filter((mr) => mr.state === 'open').flatMap((mr) => openMrFacts(mr, now))]
   const merged = mrs.filter((mr) => mr.state === 'merged')
@@ -82,7 +82,7 @@ export function branchFacts({ sync, mrs, behindRelease }: BranchView, now: numbe
     const more = merged.length > 1 ? `, ${merged.length - 1} more` : ''
     facts.push({ text: `!${merged[0].iid} merged${more}`, tone: 'success' })
   }
-  if (mrs.length === 0) facts.push(isUncertain ? { text: 'MR ?' } : { text: 'no MR', tone: 'warning' })
+  if (mrs.length === 0 && !isDev) facts.push(isUncertain ? { text: 'MR ?' } : { text: 'no MR', tone: 'warning' })
   return facts
 }
 

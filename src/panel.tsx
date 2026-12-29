@@ -191,7 +191,7 @@ function Ticket({ view }: { view: TicketView }) {
             <Button size="sm" variant="outline" disabled={read(isActing) || switches.targets.length === 0} onPress={() => ask(switches)}>Switch all</Button>
             <Button size="sm" variant="outline" disabled={read(isActing) || latest.targets.length === 0} onPress={() => ask(latest)}>Get latest for all</Button>
             <Button size="sm" variant="outline" disabled={read(isActing) || pushes.targets.length === 0} onPress={() => ask(pushes)}>Push all</Button>
-            <Button size="sm" variant="outline" disabled={isBusyFetching} onPress={() => fetchRepos(view.key)}>
+            <Button size="sm" variant="outline" disabled={isBusyFetching || read(isActing)} onPress={() => fetchRepos(view.key)}>
               {isBusyFetching ? 'Fetching…' : 'Fetch'}
             </Button>
           </Box>

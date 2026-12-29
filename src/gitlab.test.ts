@@ -36,7 +36,7 @@ test('reads an open MR found by title and by branch once', async () => {
   const result = await readMrs('APP-179', LOCAL, get)
   assert.deepEqual(result, { searchFailure: null, projectFailures: {}, mrs: [{ project: 'g/svc', iid: 7,
     url: 'https://gitlab.example.com/g/svc/-/merge_requests/7', title: 'feat(APP-179): x', state: 'open', draft: false,
-    sourceBranch: 'feature/APP-179-x', sha: SHA, ci: 'manual', conflict: 'no', committedAt: null,
+    sourceBranch: 'feature/APP-179-x', targetBranch: 'master', sha: SHA, ci: 'manual', conflict: 'no', committedAt: null,
     createdAt: Date.parse('2026-12-28T00:00:00Z'), mergedAt: null, review: { openComments: 0, hasReviewer: false, approved: false } }] })
 })
 test('drops MRs of a longer ticket number', async () => {

@@ -17,6 +17,8 @@ export type MrView = {
   ci: string
   conflict: 'yes' | 'no' | 'unknown'
   createdAt: number
+  /** Null when it goes into the release branch. */
+  into: string | null
   /** Null when it was not read: a merged one, or a failed lookup. */
   review: Review | null
 }

@@ -93,3 +93,8 @@ test('tells whether CI is running for the ticket, on an MR or on dev', () => {
   assert.deepEqual([isCiRunning(onDev('running')), isCiRunning(onDev('manual'))], [true, false])
   assert.equal(isCiRunning(withCi('running', { ignored: true })), false)
 })
+test('says where an MR goes when that is not the release branch, and expects none for a dev branch', () => {
+  const [branch] = sampleRepo('x').branches
+  assert.equal(branchFacts({ ...branch, mrs: [{ ...branch.mrs[0], into: 'develop' }] }, NOW)[0].text, '!12 into develop')
+  assert.deepEqual(branchFacts({ ...branch, isDev: true, mrs: [] }, NOW), [])
+})

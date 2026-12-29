@@ -17,7 +17,7 @@ function repo(name: string, over: Partial<GitRepo> = {}): GitRepo {
 function mr(name: string, over: Partial<Mr> = {}): Mr {
   return {
     project: `g/${name}`, iid: 1, url: `https://gitlab.example.com/g/${name}/-/merge_requests/1`,
-    title: 'feat(APP-179): x', state: 'open', draft: false, sourceBranch: 'feature/APP-179-x',
+    title: 'feat(APP-179): x', state: 'open', draft: false, sourceBranch: 'feature/APP-179-x', targetBranch: 'master',
     sha: `${name}-sha`, ci: 'success', conflict: 'no', committedAt: null, createdAt: NOW - 2 * DAY, mergedAt: null,
     review: { openComments: 0, hasReviewer: false, approved: false }, ...over
   }
@@ -112,8 +112,8 @@ test('a branch that was never pushed says so', () => {
 })
 test('with several branches the sync item names the branch', () => {
   const r = repo('a')
-  r.branches.push({ name: 'feature/APP-179-dev', originSha: 'dev', ahead: 0, behind: 15, lastCommitAt: NOW, unreleasedAt: null, isDev: true, behindRelease: 0, notInDev: null })
-  assert.deepEqual(texts(build({ repos: [r], mrs: [mr('a')] })), ['a: pull 15 on APP-179-dev'])
+  r.branches.push({ name: 'feature/APP-179-y', originSha: 'y', ahead: 0, behind: 15, lastCommitAt: NOW, unreleasedAt: null, isDev: false, behindRelease: 0, notInDev: null })
+  assert.deepEqual(texts(build({ repos: [r], mrs: [mr('a')] })), ['a: pull 15 on APP-179-y'])
 })
 test('marks a repo stalled after more than 3 days without a commit', () => {
   const at = (ms: number) => { const r = repo('a'); r.branches[0].lastCommitAt = NOW - ms; return r }
@@ -324,4 +324,53 @@ test('next asks for a merge to dev once nothing is broken and CI is done', () =>
 })
 test('says which repos have uncommitted files', () => {
   assert.deepEqual(build({ repos: [repo('a', { dirty: true }), repo('b')] }).repos.map(({ dirty }) => dirty), [true, false])
+})
+const DEV_BRANCH = 'feature/APP-179-dev'
+const withDevBranch = (over: Partial<GitRepo> = {}) => {
+  const [own] = repo('a').branches
+  return repo('a', { branches: [own, { ...own, name: DEV_BRANCH, isDev: true, behind: 16 }], ...over })
+}
+const devMr = mr('a', { iid: 23, sourceBranch: DEV_BRANCH, ci: 'failed' })
+test('the MR and missing commits of a dev branch are not work of the ticket', () => {
+  const t = build({ repos: [withDevBranch()], mrs: [mr('a'), devMr] })
+  assert.equal(t.stage, 'open')
+  assert.deepEqual(t.needs, [])
+  assert.equal(t.next, 'Get 1 MR reviewed and merged; merge order not set')
+})
+test('a ticket is merged although the MR of its dev branch stays open', () => {
+  assert.equal(build({ repos: [withDevBranch()], mrs: [mr('a', { state: 'merged', mergedAt: NOW }), devMr] }).next, 'All merged')
+})
+test('the MR of a dev branch does not stand in for that of the ticket branch', () => {
+  // The second one is only on GitLab.
+  for (const repos of [[withDevBranch()], [repo('a', { devBranches: [{ name: DEV_BRANCH, lastCommitAt: NOW }] })]]) {
+    const t = build({ repos, mrs: [devMr] })
+    assert.equal(t.stage, 'code')
+    assert.deepEqual(t.needs.map((n) => [n.text, n.url]), [['no MR', NEW_MR]])
+  }
+})
+test('a repo on the dev branch is not on the ticket', () => {
+  const t = build({ repos: [withDevBranch({ currentBranch: DEV_BRANCH })], mrs: [mr('a')] })
+  assert.equal(t.rightBranch, 0)
+  assert.equal(t.repos[0].checkout, 'other-branch')
+})
+test('a repo with nothing but a dev-like branch counts that one, as it may be the ticket branch', () => {
+  const [own] = repo('a').branches
+  const t = build({ repos: [repo('a', { currentBranch: DEV_BRANCH, branches: [{ ...own, name: DEV_BRANCH, isDev: true }] })], mrs: [{ ...devMr, ci: 'success' }] })
+  assert.equal(t.stage, 'open')
+  assert.equal(t.rightBranch, 1)
+})
+test('an MR into another branch than the release branch is shown but does not count', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { targetBranch: 'develop' })] })
+  assert.equal(t.stage, 'code')
+  assert.deepEqual(t.needs.map((n) => [n.text, n.linkText, n.url]), [['no MR into master', 'Create MR', NEW_MR]])
+  assert.deepEqual(t.repos[0].branches[0].mrs.map(({ iid, into }) => [iid, into]), [[1, 'develop']])
+  assert.equal(build({ repos: [repo('a')], mrs: [mr('a')] }).repos[0].branches[0].mrs[0].into, null)
+})
+test('an MR into the branch of another ticket counts, as the work is built on that', () => {
+  const into = (targetBranch: string) => {
+    const t = build({ repos: [repo('a')], mrs: [mr('a', { targetBranch })] })
+    return [t.stage, t.needs.length, t.repos[0].branches[0].createMrUrl, t.repos[0].branches[0].mrs[0].into]
+  }
+  assert.deepEqual(into('feature/OPS-102-base'), ['open', 0, null, 'feature/OPS-102-base'])
+  assert.deepEqual(into('feature/OPS-102-dev'), ['code', 1, NEW_MR, 'feature/OPS-102-dev'])
 })

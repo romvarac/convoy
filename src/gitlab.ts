@@ -32,7 +32,7 @@ export type MrOptions = {
   get: Get
   keys: TicketKeys
   host: string
-  /** Merges into any other branch do not release anything, so they do not count. */
+  /** Merges into any other branch do not release anything, so those are left out. */
   releaseBranch: string
 }
 
@@ -52,12 +52,13 @@ function asText(value: unknown): string {
   return value
 }
 
-/** Null for merge requests that do not count: closed, or merged somewhere other than the release branch. */
+/** Null for merge requests that are left out: closed, or merged somewhere other than the release branch. */
 function parseListed(value: unknown, { host, releaseBranch }: MrOptions): ListedMr | null {
   const mr = asObject(value)
   const state = asText(mr.state)
   if (state === 'closed') return null
-  if (state === 'merged' && asText(mr.target_branch) !== releaseBranch) return null
+  const targetBranch = asText(mr.target_branch)
+  if (state === 'merged' && targetBranch !== releaseBranch) return null
   const url = asText(mr.web_url)
   if (typeof mr.iid !== 'number' || !url.startsWith(`https://${host}/`)) throw unexpected()
   return {
@@ -68,6 +69,7 @@ function parseListed(value: unknown, { host, releaseBranch }: MrOptions): Listed
     state: state === 'merged' ? 'merged' : 'open',
     draft: mr.draft === true,
     sourceBranch: asText(mr.source_branch),
+    targetBranch,
     sha: asText(mr.sha),
     createdAt: Date.parse(asText(mr.created_at)),
     mergedAt: typeof mr.merged_at === 'string' ? Date.parse(mr.merged_at) : null

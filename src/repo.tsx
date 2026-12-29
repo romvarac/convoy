@@ -6,7 +6,7 @@ import { MergeCard } from './merge'
 import { Chip, Facts, Lines, Panelled, STAGE_NAMES } from './parts'
 import type { BranchChanges, BranchView, DevMerge, RepoView } from './protocol'
 import {
-  act, actIn, cancelMerge, changes, conflictFound, devToConfirm, diff, finishMerge, getLatest, isActing, load,
+  act, actIn, cancelMerge, changes, conflictFound, devToConfirm, diff, finishMerge, getLatest, isActing, isFetching, load,
   mergeToDev, openFile, openRepo, pull, push, repoFailure, repoNotice, resolveConflict, showFile, showsAllDev, switchTo,
   toggleRepo
 } from './state'
@@ -82,7 +82,7 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
       {current?.name && canPull ? (
         <Button size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={() => pull(ticketKey, repo.name, current.name ?? '')}>Pull</Button>
       ) : null}
-      {current?.name && repo.stage !== 'merged' ? (
+      {current?.name && !current.isDev && repo.stage !== 'merged' ? (
         <Button size="sm" variant="outline" disabled={isBusy} tooltip="Merge the release branch into this one"
           onPress={() => getLatest(ticketKey, repo.name, current.name ?? '')}>Get latest</Button>
       ) : null}
@@ -152,7 +152,7 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
           {repo.merge ? null : <RepoActions repo={repo} ticketKey={ticketKey} />}
         </Box>
         <ConfirmDev repo={repo} ticketKey={ticketKey} />
-        {read(isActing) ? <Spinner label="Working" /> : null}
+        {read(isActing) && !read(isFetching) ? <Spinner label="Working" /> : null}
         {notice ? <Text size="xs" tone="success">{notice}</Text> : null}
         {error ? <Text size="xs" tone="danger">{error}</Text> : null}
         {conflict ? (
@@ -179,7 +179,7 @@ export function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ti
   const hasBranch = repo.branches.some((branch) => branch.name !== null)
   const factsOf = (branch: BranchView) =>
     [...branchFacts(branch, now, repo.stage === null), ...(repo.devMerge?.branch === branch.name ? devFacts(repo.devMerge) : [])]
-  const urgent = worstTone(repo.branches.flatMap(factsOf)) ?? (isWrong || merge ? 'warning' : repo.stage === 'merged' ? 'success' : undefined)
+  const urgent = worstTone(repo.branches.filter(({ isDev }) => !isDev).flatMap(factsOf)) ?? (isWrong || merge ? 'warning' : repo.stage === 'merged' ? 'success' : undefined)
   return (
     <Panelled tone={(repo.ignored ? undefined : urgent) ?? (isOpen ? 'accent' : undefined)}>
       <Stack gap="xs">

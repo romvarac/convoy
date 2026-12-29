@@ -11,7 +11,7 @@ export function sampleRepo(name: string, over: Partial<RepoView> = {}): RepoView
     lastCommitUncertain: false, stalled: false, devMerge: null, merge: null, dirty: false,
     branches: [{ name: 'feature/APP-179-x', sync: { kind: 'counts', ahead: 0, behind: 0 }, mrs: [{ iid: 12,
       url: 'https://gitlab.example.com/g/x/-/merge_requests/12', state: 'open', draft: false, ci: 'success', conflict: 'no',
-      createdAt: NOW - HOUR, review: { openComments: 0, hasReviewer: false, approved: false } }], createMrUrl: null, isDev: false, behindRelease: null }],
+      createdAt: NOW - HOUR, into: null, review: { openComments: 0, hasReviewer: false, approved: false } }], createMrUrl: null, isDev: false, behindRelease: null }],
     ...over
   }
 }

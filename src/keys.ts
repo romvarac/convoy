@@ -1,4 +1,9 @@
-// Ticket keys, such as APP-179, as they appear in branch names and merge request titles.
+// What branch names say: ticket keys, such as APP-179, which are in merge request titles too, and dev branches.
+
+/** How dev branches end, the likelier first: `shop-dev`, `shopdev` or `deploy-test`, but not `latest`. */
+export const DEV_ENDINGS = ['dev', '-test']
+export const devEnding = (name: string) => DEV_ENDINGS.findIndex((ending) => name.endsWith(ending))
+export const isDevName = (name: string) => devEnding(name) !== -1
 
 export type TicketKeys = {
   findIn(text: string): string[]

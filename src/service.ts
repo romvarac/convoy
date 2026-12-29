@@ -255,7 +255,8 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
   })
   orca.panels.handle('repo.getLatest', async (input) => {
     const config = await deps.loadConfig()
-    return orConflict(getLatest(await requireBranch(config, input), input.branch, config.releaseBranch))
+    const { path } = await requireOwnBranch(config, input)
+    return orConflict(getLatest(path, input.branch, config.releaseBranch))
   })
   orca.panels.handle('repo.mergeToDev', async (input) => {
     const { path, devBranches } = await requireOwnBranch(await deps.loadConfig(), input)

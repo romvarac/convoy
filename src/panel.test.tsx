@@ -18,7 +18,7 @@ const halfMinute = (view: { settled(): Promise<void> }) => {
   return view.settled()
 }
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; doneCount?: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; doneCount?: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; holdFetch?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
@@ -36,7 +36,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
     requests: {
       'tickets.list': () => ({ tickets: LIST, olderCount: 0, doneCount: 0, problems: [], ...options.list }),
       'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
-      'ticket.fetch': ({ key }) => { fetched.push(key); return { problems: options.fetchProblems ?? [] } },
+      'ticket.fetch': async ({ key }) => { fetched.push(key); await options.holdFetch; return { problems: options.fetchProblems ?? [] } },
       'repo.changes': ({ repo }) => {
         changesAsked.push(repo)
         if (options.changesError) throw new Error(options.changesError)
@@ -805,4 +805,63 @@ test('says that a repo is ready to merge, and since when its MR waits for review
   assert.equal(view.findAll({ text: 'To merge' }).length, 2)
   assert.ok(view.find({ text: 'waiting for review , MR opened 2d ago' }))
   await view.unmount()
+})
+test('offers no Get latest on a dev branch', async () => {
+  const [branch] = sampleRepo('x').branches
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one', { currentBranch: DEV, branches: [{ ...branch, name: DEV, isDev: true }] })] }) }).view
+  await view.press({ text: 'one', type: 'Button' })
+  assert.equal(view.find({ text: 'Get latest' }), null)
+  assert.ok(view.find({ text: 'Terminal' }))
+  await view.unmount()
+})
+test('a dev branch does not colour the card of its repo', async () => {
+  const [branch] = sampleRepo('x').branches
+  // Red is used for the card and for the badge.
+  const countRed = async (isDev: boolean) => {
+    const branches = [branch, { ...branch, name: DEV, isDev, mrs: [{ ...branch.mrs[0], ci: 'failed' }] }]
+    const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, needs: [], repos: [sampleRepo('one', { branches })] }) }).view
+    const count = JSON.stringify(view.tree()).split('"border":"danger"').length - 1
+    await view.unmount()
+    return count
+  }
+  assert.deepEqual([await countRed(true), await countRed(false)], [1, 2])
+})
+test('runs no fetch and other action at the same time', async () => {
+  let release = () => {}
+  const s = start({ branch: BRANCH, ticket: three, holdFetch: new Promise<void>((done) => { release = done }) })
+  const view = await s.view
+  const pressed = view.press({ text: 'Fetch' })
+  await tick()
+  assert.equal(view.find({ text: 'Fetching…' })?.props.disabled, true)
+  assert.equal(view.find({ text: 'Get latest for all' })?.props.disabled, true)
+  release()
+  await pressed
+  assert.equal(view.find({ text: 'Get latest for all' })?.props.disabled, false)
+  await view.unmount()
+})
+test('offers no fetch while another action runs', async () => {
+  let release = () => {}
+  const s = start({ branch: BRANCH, ticket: three, hold: new Promise<void>((done) => { release = done }) })
+  const view = await s.view
+  await view.press({ text: 'Get latest for all' })
+  const pressed = view.press({ text: 'Update 2 repos' })
+  await tick()
+  assert.equal(view.find({ text: 'Fetch' })?.props.disabled, true)
+  release()
+  await pressed
+  await view.unmount()
+})
+test('does not look for a new pipeline when nothing was pushed', async () => {
+  for (const over of [{ actError: 'not merged: protected' }, { conflict: true }]) {
+    const s = start({ branch: BRANCH, ticket: withDev, ...over })
+    const view = await s.view
+    await view.press({ text: 'web-app', type: 'Button' })
+    await view.press({ text: 'Merge to APP-179-dev' })
+    await view.press({ text: 'Merge and push' })
+    assert.equal(s.acts.length, 1)
+    const before = s.asked.length
+    await halfMinute(view)
+    assert.equal(s.asked.length, before)
+    await view.unmount()
+  }
 })
