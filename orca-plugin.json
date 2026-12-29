@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "convoy",
   "name": "Convoy",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "One ticket across all its repos: branches, merge requests, CI, what to do next, and your notes.",
   "engines": {
     "orca": ">=1.4.300"
@@ -44,6 +44,12 @@
         "title": "Release branch: only merges into it count as merged",
         "type": "string",
         "default": "main"
+      },
+      {
+        "key": "ticketUrl",
+        "title": "Ticket page address, such as https://example.atlassian.net/browse/ (optional; the key is added to the end)",
+        "type": "string",
+        "default": ""
       }
     ]
   },

@@ -9,9 +9,10 @@ const LIST = [{ key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'w
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
-function start(options: { branch?: string; settings?: Record<string, string>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
+  const fetched: string[] = []
   const context = options.branch ? { workspaceId: 'w', branch: options.branch, displayName: 'w', terminals: [] } : null
   const host = mockHost({
     settings: { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main', ...options.settings },
@@ -19,10 +20,11 @@ function start(options: { branch?: string; settings?: Record<string, string>; ti
     requests: {
       'tickets.list': () => ({ tickets: LIST, problems: [] }),
       'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
+      'ticket.fetch': ({ key }) => { fetched.push(key); return { problems: options.fetchProblems ?? [] } },
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
     }
   })
-  return { host, asked, saved, view: mount(panel, { host }) }
+  return { host, asked, saved, fetched, view: mount(panel, { host }) }
 }
 
 test('lists tickets when the workspace has none, and opens one', async () => {
@@ -158,5 +160,52 @@ test('opens the ticket by itself once the settings are complete', async () => {
   await view.settled()
   assert.equal(view.find({ label: 'Set up Convoy' }), null)
   assert.deepEqual([...new Set(s.asked)], ['APP-179'])
+  await view.unmount()
+})
+test('fetches on press only, then reads the ticket again', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  assert.deepEqual(s.fetched, [])
+  await view.press({ text: 'Fetch' })
+  assert.deepEqual(s.fetched, ['APP-179'])
+  assert.deepEqual(s.asked, ['APP-179', 'APP-179'])
+  await view.unmount()
+})
+test('names the repos that could not be fetched, until the next ticket', async () => {
+  const s = start({ branch: 'feature/APP-179-x', fetchProblems: ['web-app: timed out'] })
+  const view = await s.view
+  await view.press({ text: 'Fetch' })
+  assert.ok(view.find({ text: 'web-app: timed out' }))
+  await view.press({ text: 'All tickets' })
+  await view.press({ label: 'OPS-33' })
+  assert.equal(view.find({ text: 'web-app: timed out' }), null)
+  await view.unmount()
+})
+test('shows what waits on others', async () => {
+  const view = await start({ branch: 'feature/APP-179-x' }).view
+  assert.ok(view.find({ text: 'Waiting on others' }))
+  assert.ok(view.find({ text: /waiting for review/ }))
+  await view.unmount()
+})
+test('opens the ticket page', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.press({ text: 'Open ticket' })
+  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://jira.example.com/browse/APP-179' }])
+  await view.unmount()
+})
+test('has no ticket button when the address is not set', async () => {
+  const view = await start({ branch: 'feature/APP-179-x', ticket: () => ({ ...SAMPLE, url: null }) }).view
+  assert.equal(view.find({ text: 'Open ticket' }), null)
+  await view.unmount()
+})
+test('reads the open ticket again when a setting changes, and stays on it', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.press({ text: 'All tickets' })
+  await view.press({ label: 'OPS-33' })
+  await settings.set('releaseBranch', 'develop')
+  await view.settled()
+  assert.deepEqual(s.asked, ['APP-179', 'OPS-33', 'OPS-33'])
   await view.unmount()
 })

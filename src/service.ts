@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { basename } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { findRepos, readBranchKeys, readRepo } from './git'
+import { fetchOrigin, findRepos, readBranchKeys, readRepo } from './git'
 import { readMrs, type Get } from './gitlab'
 import type { Config } from './config'
 import type { TicketKeys } from './keys'
@@ -64,7 +64,7 @@ async function listTickets({ loadConfig, now }: Deps): Promise<{ tickets: Ticket
 
 export async function getTicket({ loadConfig, records, getFrom, now }: Deps, text: string): Promise<TicketView> {
   const config = await loadConfig()
-  const { root, host, releaseBranch, keys } = config
+  const { root, host, releaseBranch, keys, ticketUrl } = config
   const key = requireKey(keys, text)
   const [{ found, problems }, { record, problem }] = await Promise.all([
     readAll(root, (path) => readRepo(path, key, config)),
@@ -75,12 +75,36 @@ export async function getTicket({ loadConfig, records, getFrom, now }: Deps, tex
     repo.branches.map((branch) => ({ project: repo.project, branch: branch.name }))
   )
   const result = await readMrs(key, localBranches, { get: getFrom(host), keys, host, releaseBranch })
-  return buildTicket({ key, keys, host, now: now(), repos, ...result, record, problems: problem ? [...problems, problem] : problems })
+  return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, now: now(), repos, ...result, record, problems: problem ? [...problems, problem] : problems })
+}
+
+/** At once: GitLab's SSH server may drop connections when many are opened together. */
+const FETCHES_AT_ONCE = 5
+
+async function fetchTicket({ loadConfig, records }: Deps, text: string): Promise<{ problems: string[] }> {
+  const { root, keys } = await loadConfig()
+  const key = requireKey(keys, text)
+  const [paths, { record }] = await Promise.all([findRepos(root), loadRecord(records, key)])
+  const wanted = paths.filter((path) => !record.ignoreRepos.includes(basename(path)))
+  const problems: string[] = []
+  const work = async () => {
+    for (let path = wanted.shift(); path; path = wanted.shift()) {
+      try {
+        const found = await readBranchKeys(path, keys)
+        if (found.some((item) => item.key === key)) await fetchOrigin(path)
+      } catch (error) {
+        problems.push(`${basename(path)}: ${(error as Error).message}`)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: FETCHES_AT_ONCE }, work))
+  return { problems: problems.sort() }
 }
 
 export function register(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('tickets.list', () => listTickets(deps))
   orca.panels.handle('ticket.get', ({ key }) => getTicket(deps, key))
+  orca.panels.handle('ticket.fetch', ({ key }) => fetchTicket(deps, key))
   orca.panels.handle('record.save', async ({ key, record }) => {
     const { keys } = await deps.loadConfig()
     await saveRecord(deps.records, requireKey(keys, key), record)

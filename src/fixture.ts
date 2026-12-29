@@ -10,15 +10,17 @@ export function sampleRepo(name: string, over: Partial<RepoView> = {}): RepoView
     name, ignored: false, checkout: 'ok', currentBranch: 'feature/APP-179-x', stage: 'open', lastCommitAt: NOW - HOUR,
     lastCommitUncertain: false, stalled: false,
     branches: [{ name: 'feature/APP-179-x', sync: { kind: 'counts', ahead: 0, behind: 0 }, mrs: [{ iid: 12,
-      url: 'https://gitlab.example.com/g/x/-/merge_requests/12', state: 'open', draft: false, ci: 'success', conflict: 'no' }] }],
+      url: 'https://gitlab.example.com/g/x/-/merge_requests/12', state: 'open', draft: false, ci: 'success', conflict: 'no',
+      createdAt: NOW - HOUR, review: { openComments: 0, hasReviewer: false, approved: false } }] }],
     ...over
   }
 }
 
 export const SAMPLE: TicketView = {
-  key: 'APP-179', stage: 'code', counts: { total: 2, code: 1, ci: 1, merged: 0, unknown: 0 }, rightBranch: 1,
+  key: 'APP-179', url: 'https://jira.example.com/browse/APP-179', stage: 'code', counts: { total: 2, code: 1, ci: 1, merged: 0, unknown: 0 }, rightBranch: 1,
   next: 'Fix 1 item below',
   needs: [{ repo: 'billing-service', text: 'no MR', url: 'https://gitlab.example.com/g/billing/-/merge_requests', linkText: 'Open GitLab' }],
+  waiting: [{ repo: 'web-app', text: 'waiting for review', url: 'https://gitlab.example.com/g/x/-/merge_requests/12', linkText: 'Open !12', since: NOW - 2 * 24 * HOUR }],
   repos: [
     sampleRepo('billing-service', { checkout: 'other-branch', currentBranch: 'feature/APP-102-long', stage: 'code',
       stalled: true, branches: [{ name: 'feature/APP-179-x', sync: { kind: 'counts', ahead: 0, behind: 0 }, mrs: [] }] }),

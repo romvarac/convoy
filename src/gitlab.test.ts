@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { readMrs as readMrsWith, type Get } from './gitlab'
+import { readMrs as readMrsWith, retryUnreached, type Get } from './gitlab'
 import { ticketKeys } from './keys'
 
 const readMrs = (key: string, local: { project: string; branch: string }[], get: Get) =>
@@ -8,19 +8,21 @@ const readMrs = (key: string, local: { project: string; branch: string }[], get:
 const SHA = 'a'.repeat(40)
 function raw(over: Record<string, unknown> = {}) {
   return { iid: 7, state: 'opened', title: 'feat(APP-179): x', source_branch: 'feature/APP-179-x', target_branch: 'master',
-    draft: false, sha: SHA, web_url: 'https://gitlab.example.com/g/svc/-/merge_requests/7', references: { full: 'g/svc!7' }, ...over }
+    draft: false, sha: SHA, web_url: 'https://gitlab.example.com/g/svc/-/merge_requests/7', references: { full: 'g/svc!7' },
+    created_at: '2026-12-28T00:00:00Z', merged_at: null, reviewers: [], user_notes_count: 0, ...over }
 }
 const detail = (over: Record<string, unknown> = {}) =>
   raw({ head_pipeline: { status: 'success' }, detailed_merge_status: 'mergeable', has_conflicts: false, ...over })
 
 /** Answers like GitLab's API, by path. An Error is thrown; an unlisted path is a test mistake. */
-function gitlab(answers: { search?: unknown; branch?: unknown; detail?: unknown; commit?: unknown }) {
+function gitlab(answers: { search?: unknown; branch?: unknown; detail?: unknown; commit?: unknown; approvals?: unknown; discussions?: unknown }) {
   const calls: string[] = []
   const get = async (path: string) => {
     calls.push(path)
     const kind = path.startsWith('merge_requests?') ? 'search' : path.includes('source_branch=') ? 'branch'
+      : path.endsWith('/approvals') ? 'approvals' : path.includes('/discussions?') ? 'discussions'
       : path.includes('/repository/commits/') ? 'commit' : 'detail'
-    const answer = answers[kind] ?? (kind === 'search' || kind === 'branch' ? [] : undefined)
+    const answer = answers[kind] ?? (kind === 'search' || kind === 'branch' ? [] : kind === 'approvals' ? { approved_by: [] } : undefined)
     if (answer === undefined) throw new Error(`unexpected ${path}`)
     if (answer instanceof Error) throw answer
     return answer
@@ -34,7 +36,8 @@ test('reads an open MR found by title and by branch once', async () => {
   const result = await readMrs('APP-179', LOCAL, get)
   assert.deepEqual(result, { searchFailure: null, projectFailures: {}, mrs: [{ project: 'g/svc', iid: 7,
     url: 'https://gitlab.example.com/g/svc/-/merge_requests/7', title: 'feat(APP-179): x', state: 'open', draft: false,
-    sourceBranch: 'feature/APP-179-x', sha: SHA, ci: 'manual', conflict: 'no', committedAt: null }] })
+    sourceBranch: 'feature/APP-179-x', sha: SHA, ci: 'manual', conflict: 'no', committedAt: null,
+    createdAt: Date.parse('2026-12-28T00:00:00Z'), mergedAt: null, review: { openComments: 0, hasReviewer: false, approved: false } }] })
 })
 test('drops MRs of a longer ticket number', async () => {
   const other = raw({ title: 'feat(APP-1790): y', source_branch: 'feature/APP-1790' })
@@ -87,4 +90,61 @@ test('an answer with the wrong shape is a failure, not an empty list', async () 
 test('a full page of results is reported as possibly incomplete', async () => {
   const page = Array.from({ length: 100 }, (_, i) => raw({ iid: i, state: 'closed' }))
   assert.equal((await readMrs('APP-179', [], gitlab({ search: page }).get)).searchFailure, 'more than 100 MRs match; some are missing')
+})
+
+const note = (over: object) => ({ notes: [{ resolvable: true, resolved: false }, { resolvable: true, resolved: false }], ...over })
+const readReview = async (over: Record<string, unknown>, answers: Parameters<typeof gitlab>[0]) =>
+  (await readMrs('APP-179', LOCAL, gitlab({ branch: [raw()], detail: detail(over), ...answers }).get)).mrs[0].review
+
+test('counts comment threads that are not resolved', async () => {
+  const discussions = [note({}), note({ notes: [{ resolvable: true, resolved: true }] }), note({ notes: [{ resolvable: false }] })]
+  assert.deepEqual(await readReview({ user_notes_count: 4 }, { discussions }), { openComments: 1, hasReviewer: false, approved: false })
+})
+test('reads the reviewer and the approval', async () => {
+  const review = await readReview({ reviewers: [{ id: 1 }] }, { approvals: { approved_by: [{ user: { id: 1 } }] } })
+  assert.deepEqual(review, { openComments: 0, hasReviewer: true, approved: true })
+})
+test('is not approved while more approvals are required', async () => {
+  const review = await readReview({}, { approvals: { approved_by: [{}], approvals_left: 1 } })
+  assert.equal(review?.approved, false)
+})
+test('a review that cannot be read leaves the rest of the MR known', async () => {
+  const { get } = gitlab({ branch: [raw()], detail: detail(), approvals: new Error('403') })
+  const result = await readMrs('APP-179', LOCAL, get)
+  assert.deepEqual([result.mrs[0].ci, result.mrs[0].review, result.projectFailures], ['success', null, {}])
+})
+test('a full page of comments leaves the review unknown', async () => {
+  const discussions = Array.from({ length: 100 }, () => note({}))
+  assert.equal(await readReview({ user_notes_count: 200 }, { discussions }), null)
+})
+test('reads when an MR was merged', async () => {
+  const { get } = gitlab({ search: [raw({ state: 'merged', merged_at: '2026-12-29T00:00:00Z' })] })
+  assert.equal((await readMrs('APP-179', [], get)).mrs[0].mergedAt, Date.parse('2026-12-29T00:00:00Z'))
+})
+
+const UNREACHED = 'Get "https://gitlab.example.com/api/v4/x": dial tcp 10.0.0.1:443: i/o timeout'
+const failing = (...messages: string[]) => {
+  const calls: string[] = []
+  const get: Get = async (path) => {
+    calls.push(path)
+    const message = messages.shift()
+    if (message) throw new Error(message)
+    return 'answer'
+  }
+  return { calls, get: retryUnreached(get) }
+}
+test('asks once more when GitLab was not reached', async () => {
+  const { calls, get } = failing(UNREACHED)
+  assert.equal(await get('x'), 'answer')
+  assert.deepEqual(calls, ['x', 'x'])
+})
+test('gives up after the second try, in plain words', async () => {
+  const { calls, get } = failing(UNREACHED, UNREACHED)
+  await assert.rejects(get('x'), /^Error: could not reach GitLab$/)
+  assert.equal(calls.length, 2)
+})
+test('does not repeat a question GitLab refused', async () => {
+  const { calls, get } = failing('403 Forbidden')
+  await assert.rejects(get('x'), /^Error: 403 Forbidden$/)
+  assert.equal(calls.length, 1)
 })

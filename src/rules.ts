@@ -1,6 +1,6 @@
 // Turns what git and GitLab said into what the panel shows. No I/O here.
 import type { TicketKeys } from './keys'
-import type { BranchView, MrView, NeedView, RepoView, Stage, Sync, TicketRecord, TicketView } from './protocol'
+import type { BranchView, MrView, NeedView, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView } from './protocol'
 
 export const STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000
 
@@ -10,6 +10,8 @@ export type GitBranch = {
   ahead: number
   behind: number
   lastCommitAt: number
+  /** Newest commit made on it that is not in the release branch. */
+  unreleasedAt: number | null
 }
 
 export type GitRepo = {
@@ -35,6 +37,9 @@ export type Mr = {
   sha: string
   ci: string
   conflict: MrView['conflict']
+  createdAt: number
+  mergedAt: number | null
+  review: MrView['review']
   /** Only read when the branch is not in the local clone. */
   committedAt: number | null
 }
@@ -44,6 +49,7 @@ export type TicketInput = {
   keys: TicketKeys
   /** GitLab's host name. */
   host: string
+  url: string | null
   now: number
   repos: GitRepo[]
   mrs: Mr[]
@@ -61,7 +67,7 @@ const CI_NOT_BLOCKING = new Set(['success', 'manual', 'none'])
 const CI_NEEDS_PERSON: Record<string, string> = { failed: 'CI failed', canceled: 'CI cancelled', skipped: 'CI skipped' }
 
 /** Lower shows first. */
-const URGENCY = { ci: 0, conflict: 1, pull: 2, push: 3, dirty: 4, noMr: 5, draft: 6, title: 7 }
+const URGENCY = { ci: 0, conflict: 1, comments: 2, pull: 3, push: 4, dirty: 5, noMr: 6, draft: 7, title: 8 }
 type Need = NeedView & { urgency: number }
 
 const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 1)
@@ -102,8 +108,17 @@ function syncNeed(sync: Sync): { text: string; urgency: number } | null {
 }
 
 function viewMr(mr: Mr): MrView {
-  const { iid, url, state, draft, ci, conflict } = mr
-  return { iid, url, state, draft, ci, conflict }
+  const { iid, url, state, draft, ci, conflict, createdAt, review } = mr
+  return { iid, url, state, draft, ci, conflict, createdAt, review }
+}
+
+/** Branches with commits made after the last merge, and no open merge request to carry them. */
+function newWork(local: GitBranch[], mrs: Mr[]): GitBranch[] {
+  const lastMergeAt = Math.max(...mrs.map((mr) => mr.mergedAt ?? -Infinity))
+  if (lastMergeAt === -Infinity) return []
+  const hasOpenMr = (branch: GitBranch) => mrs.some((mr) => mr.state === 'open' && mr.sourceBranch === branch.name)
+  // By date, as a squashed merge leaves the branch's own commits out of the release branch.
+  return local.filter((branch) => branch.unreleasedAt !== null && branch.unreleasedAt > lastMergeAt && !hasOpenMr(branch))
 }
 
 function checkoutOf(git: GitRepo | undefined): RepoView['checkout'] {
@@ -116,10 +131,12 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
   const name = git?.name ?? project.slice(project.lastIndexOf('/') + 1)
   // A search that failed may have hidden a merge request, so "none found" proves nothing.
   const lookupFailed = project in input.projectFailures || (input.searchFailure !== null && mrs.length === 0)
-  const stage = repoStage(mrs, lookupFailed)
+  const local = git?.branches ?? []
+  const mrStage = repoStage(mrs, lookupFailed)
+  const unmergedWork = mrStage === 'merged' ? newWork(local, mrs) : []
+  const stage = unmergedWork.length > 0 ? 'code' : mrStage
   const isMerged = stage === 'merged'
 
-  const local = git?.branches ?? []
   const branches: BranchView[] = local.map((branch) => ({
     name: branch.name,
     sync: isMerged ? null : branchSync(branch, mrs),
@@ -143,18 +160,25 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
   }
 
   const needs: Need[] = []
-  const need = (urgency: number, text: string, mr?: Mr) =>
-    needs.push({
-      repo: name,
-      text,
-      urgency,
-      url: mr?.url ?? `https://${input.host}/${project}/-/merge_requests`,
-      linkText: mr ? `Open !${mr.iid}` : 'Open GitLab'
-    })
+  const waiting: WaitView[] = []
+  const linkTo = (mr?: Mr) => ({
+    url: mr?.url ?? `https://${input.host}/${project}/-/merge_requests`,
+    linkText: mr ? `Open !${mr.iid}` : 'Open GitLab'
+  })
+  const need = (urgency: number, text: string, mr?: Mr) => needs.push({ repo: name, text, urgency, ...linkTo(mr) })
   if (!isMerged) {
     for (const mr of decidingMrs(mrs)) {
       if (CI_NEEDS_PERSON[mr.ci]) need(URGENCY.ci, CI_NEEDS_PERSON[mr.ci], mr)
       if (mr.conflict === 'yes') need(URGENCY.conflict, 'resolve conflict', mr)
+      if (mr.review?.openComments) need(URGENCY.comments, plural(mr.review.openComments, 'open comment'), mr)
+      else if (mr.review?.hasReviewer && !mr.review.approved) {
+        waiting.push({ repo: name, text: 'waiting for review', since: mr.createdAt, ...linkTo(mr) })
+      }
+      const isCiPending = mr.state === 'open' && mr.ci !== 'unknown' && !CI_NOT_BLOCKING.has(mr.ci) && !CI_NEEDS_PERSON[mr.ci]
+      if (isCiPending) waiting.push({ repo: name, text: `CI ${mr.ci.replaceAll('_', ' ')}`, since: null, ...linkTo(mr) })
+    }
+    for (const branch of unmergedWork) {
+      need(URGENCY.noMr, `new work without an MR${local.length > 1 ? ` on ${shortBranch(branch.name)}` : ''}`)
     }
     for (const branch of branches) {
       const item = branch.sync && syncNeed(branch.sync)
@@ -173,7 +197,7 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
       need(URGENCY.title, `!${mr.iid} title says ${keys[0]}`, mr)
     }
   }
-  return { view, needs, openMrs: decidingMrs(mrs).filter((mr) => mr.state === 'open').length }
+  return { view, needs, waiting, openMrs: decidingMrs(mrs).filter((mr) => mr.state === 'open').length }
 }
 
 function nextStep(input: TicketInput, repos: RepoView[], needCount: number, openMrs: number): string {
@@ -221,6 +245,7 @@ export function buildTicket(input: TicketInput): TicketView {
 
   return {
     key: input.key,
+    url: input.url,
     stage: isComplete && known.length > 0 ? leastAdvanced(known) : null,
     counts: {
       total: repos.length,
@@ -232,6 +257,8 @@ export function buildTicket(input: TicketInput): TicketView {
     rightBranch: repos.filter((repo) => repo.checkout === 'ok').length,
     next: nextStep(input, repos, needs.length, openMrs),
     needs: needs.map(({ urgency: _, ...need }) => need),
+    waiting: counted.flatMap((repo) => repo.waiting)
+      .sort((a, b) => (a.since ?? input.now) - (b.since ?? input.now) || a.repo.localeCompare(b.repo)),
     repos: built.map(({ view }) => view).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)),
     lastWork: own.sort((a, b) => b.at - a.at)[0] ?? null,
     record: input.record,

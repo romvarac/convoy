@@ -21,7 +21,7 @@ function setup(branches: Record<string, string>) {
   }
   const calls: string[] = []
   const get = async (path: string) => { calls.push(path); return [] }
-  const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', keys: ticketKeys(['APP']) }
+  const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', keys: ticketKeys(['APP']), ticketUrl: 'https://jira.example.com/browse/' }
   const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, now: () => NOW }
   const start = () => mountWorker({ default: (orca) => register(orca, deps) }, { host: mockHost() })
   return { calls, config, start }
@@ -55,4 +55,17 @@ test('saved notes come back with the ticket', async () => {
   const ticket = await worker.request('ticket.get', { key: 'APP-1' })
   assert.deepEqual(ticket.record, record)
   assert.equal(ticket.repos[0].ignored, true)
+})
+test('links the ticket page', async () => {
+  const ticket = await (await setup({ a: 'feature/APP-1' }).start()).request('ticket.get', { key: 'APP-1' })
+  assert.equal(ticket.url, 'https://jira.example.com/browse/APP-1')
+})
+test('fetches only the repos of the ticket that are not ignored, and names those that fail', async () => {
+  const s = setup({ a: 'feature/APP-1', b: 'feature/APP-1', c: 'feature/APP-2' })
+  // An address nothing answers, so that each repo it tries is reported.
+  for (const name of ['a', 'b', 'c']) execFileSync('git', ['remote', 'set-url', 'origin', join(s.config.root, 'nowhere')], { cwd: join(s.config.root, name) })
+  const worker = await s.start()
+  await worker.request('record.save', { key: 'APP-1', record: { mergeOrder: [], ignoreRepos: ['b'], notes: [], decisions: [] } })
+  const { problems } = await worker.request('ticket.fetch', { key: 'APP-1' })
+  assert.deepEqual(problems.map((problem) => problem.split(':')[0]), ['a'])
 })

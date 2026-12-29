@@ -5,7 +5,7 @@ const GOOD = { reposFolder: '~/code', gitlabHost: 'gitlab.example.com', ticketPr
 
 test('reads the settings, with ~ as the home folder', () => {
   const { keys, ...rest } = parseConfig(GOOD, '/Users/me')
-  assert.deepEqual(rest, { root: '/Users/me/code', host: 'gitlab.example.com', releaseBranch: 'main' })
+  assert.deepEqual(rest, { root: '/Users/me/code', host: 'gitlab.example.com', releaseBranch: 'main', ticketUrl: null })
   assert.deepEqual(keys.findIn('OPS-1 app-2'), ['OPS-1', 'APP-2'])
 })
 test('keeps an absolute folder as it is', () => {
@@ -31,4 +31,11 @@ test('lists every setting that still needs a value', () => {
 })
 test('lists nothing when the settings are complete', () => {
   assert.deepEqual(settingProblems(GOOD), [])
+})
+test('reads the ticket page address, which may be left out', () => {
+  assert.equal(parseConfig({ ...GOOD, ticketUrl: ' https://jira.example.com/browse/ ' }, '/h').ticketUrl, 'https://jira.example.com/browse/')
+  assert.equal(parseConfig({ ...GOOD, ticketUrl: '' }, '/h').ticketUrl, null)
+})
+test('asks for a ticket page address that is not https', () => {
+  assert.deepEqual(settingProblems({ ...GOOD, ticketUrl: 'jira/browse' }).map((p) => p.title), ['Ticket page address'])
 })

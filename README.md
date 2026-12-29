@@ -3,8 +3,9 @@
 An Orca sidebar panel that shows one ticket across all its repos: which branch each repo is on, its
 merge requests and CI, what to do next, and your notes and decisions.
 
-Convoy never changes a repo or GitLab. It writes only your notes, to
-`~/.local/share/convoy/<ticket>.json`.
+Convoy never changes your branches, your files or GitLab. It writes your notes, to
+`~/.local/share/convoy/<ticket>.json`. Its **Fetch** button runs `git fetch` in the ticket's repos, which
+updates only what git knows of GitLab (`origin/*`).
 
 ## Needs
 
@@ -14,10 +15,10 @@ Convoy never changes a repo or GitLab. It writes only your notes, to
 
 ## Add it to Orca
 
-Current version: [v0.1.3](https://github.com/romvarac/convoy/releases/tag/v0.1.3)
+Current version: [v0.1.4](https://github.com/romvarac/convoy/releases/tag/v0.1.4)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.3
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.4
 ```
 
 Convoy runs its own code as your user, and reads your Orca projects, workspaces and terminals. So Orca
@@ -31,14 +32,17 @@ Then fill in Settings → Plugins → Convoy:
 | Ticket prefixes | `APP, OPS` | none, required |
 | GitLab host | `gitlab.example.com` | `gitlab.com` |
 | Release branch | `master` | `main` |
+| Ticket page address | `https://example.atlassian.net/browse/` | none, optional |
 
 ## How it decides
 
 - **Stage** is that of the least advanced repo: Code (no MR, or only a draft), CI, MR open, Merged.
   "MR open" says nothing about review or testing.
 - **Manual CI** does not hold a repo back. Failed, cancelled or skipped CI needs you.
-- **Pull and push counts** are from your last fetch, as Convoy never fetches. "Fetch needed" means
-  GitLab has a commit your clone does not.
+- **Pull and push counts** are from your last fetch. "Fetch needed" means GitLab has a commit your clone
+  does not; press **Fetch**.
+- **Open comments** on an MR need you. An MR with a reviewer who has not approved it waits on others.
+- **New work after a merge** puts a merged repo back at Code until it has an MR.
 - **Stalled** means no commit for more than 3 days.
 - **`?`** means GitLab could not be read or has not decided yet. It is never shown as "no MR".
 

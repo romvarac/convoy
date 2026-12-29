@@ -9,7 +9,23 @@ const CONFLICT_NOT_CHECKED = new Set(['unchecked', 'checking', 'preparing'])
 /** Reads one GitLab API path. */
 export type Get = (path: string) => Promise<unknown>
 
-export const glabGet = (host: string): Get => async (path) => JSON.parse(await run('glab', ['api', '--hostname', host, path]))
+/** glab's words when no answer came at all, such as a connection that timed out. */
+const isUnreached = (error: unknown) => error instanceof Error && error.message.startsWith('Get "')
+
+/** Asks once more when GitLab was not reached: a VPN can drop some of many connections. */
+export const retryUnreached = (get: Get): Get => async (path) => {
+  try {
+    return await get(path).catch((error) => {
+      if (isUnreached(error)) return get(path)
+      throw error
+    })
+  } catch (error) {
+    throw isUnreached(error) ? new Error('could not reach GitLab', { cause: error }) : error
+  }
+}
+
+export const glabGet = (host: string): Get =>
+  retryUnreached(async (path) => JSON.parse(await run('glab', ['api', '--hostname', host, path])))
 
 export type MrOptions = {
   get: Get
@@ -19,7 +35,7 @@ export type MrOptions = {
   releaseBranch: string
 }
 
-type ListedMr = Omit<Mr, 'ci' | 'conflict' | 'committedAt'>
+type ListedMr = Omit<Mr, 'ci' | 'conflict' | 'committedAt' | 'review'>
 type Json = Record<string, unknown>
 
 const unexpected = () => new Error('unexpected answer from GitLab')
@@ -51,21 +67,49 @@ function parseListed(value: unknown, { host, releaseBranch }: MrOptions): Listed
     state: state === 'merged' ? 'merged' : 'open',
     draft: mr.draft === true,
     sourceBranch: asText(mr.source_branch),
-    sha: asText(mr.sha)
+    sha: asText(mr.sha),
+    createdAt: Date.parse(asText(mr.created_at)),
+    mergedAt: typeof mr.merged_at === 'string' ? Date.parse(mr.merged_at) : null
   }
 }
 
 async function list(options: MrOptions, path: string): Promise<{ mrs: ListedMr[]; isFull: boolean }> {
-  const answer = await options.get(path)
-  if (!Array.isArray(answer)) throw unexpected()
+  const answer = asList(await options.get(path))
   return { mrs: answer.flatMap((item) => parseListed(item, options) ?? []), isFull: answer.length === PAGE_SIZE }
 }
 
+function asList(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw unexpected()
+  return value
+}
+
+/** Null when it cannot be read: worth a question mark, not hiding the merge request's stage. */
+async function readReview(get: Get, path: string, detail: Json): Promise<Mr['review']> {
+  try {
+    const [approvals, discussions] = await Promise.all([
+      get(`${path}/approvals`).then(asObject),
+      detail.user_notes_count === 0 ? [] : get(`${path}/discussions?per_page=${PAGE_SIZE}`).then(asList)
+    ])
+    // The newest comments are on the last page, so a full first page says too little.
+    if (discussions.length === PAGE_SIZE) return null
+    const isOpen = (thread: unknown) =>
+      asList(asObject(thread).notes).map(asObject).some((note) => note.resolvable === true && note.resolved !== true)
+    return {
+      openComments: discussions.filter(isOpen).length,
+      hasReviewer: asList(detail.reviewers).length > 0,
+      approved: asList(approvals.approved_by).length > 0 && !(Number(approvals.approvals_left) > 0)
+    }
+  } catch {
+    return null
+  }
+}
+
 async function readDetails(get: Get, mr: ListedMr, isLocal: boolean): Promise<Mr> {
-  if (mr.state === 'merged') return { ...mr, ci: 'none', conflict: 'no', committedAt: null }
+  if (mr.state === 'merged') return { ...mr, ci: 'none', conflict: 'no', committedAt: null, review: null }
   const project = `projects/${encodeURIComponent(mr.project)}`
+  const path = `${project}/merge_requests/${mr.iid}`
   const [answer, commit] = await Promise.all([
-    get(`${project}/merge_requests/${mr.iid}`),
+    get(path),
     isLocal ? null : get(`${project}/repository/commits/${mr.sha}`)
   ])
   const detail = asObject(answer)
@@ -76,7 +120,8 @@ async function readDetails(get: Get, mr: ListedMr, isLocal: boolean): Promise<Mr
     sha: asText(detail.sha),
     ci: detail.head_pipeline === null ? 'none' : asText(asObject(detail.head_pipeline).status),
     conflict: hasConflict ? 'yes' : CONFLICT_NOT_CHECKED.has(mergeStatus) ? 'unknown' : 'no',
-    committedAt: commit === null ? null : Date.parse(asText(asObject(commit).committed_date))
+    committedAt: commit === null ? null : Date.parse(asText(asObject(commit).committed_date)),
+    review: await readReview(get, path, detail)
   }
 }
 
@@ -112,7 +157,7 @@ export async function readMrs(
       const isLocal = localBranches.some(({ project, branch }) => project === mr.project && branch === mr.sourceBranch)
       return readDetails(options.get, mr, isLocal).catch((error): Mr => {
         projectFailures[mr.project] = reason(error)
-        return { ...mr, ci: 'unknown', conflict: 'unknown', committedAt: null }
+        return { ...mr, ci: 'unknown', conflict: 'unknown', committedAt: null, review: null }
       })
     })
   )

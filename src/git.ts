@@ -8,6 +8,7 @@ import type { GitBranch, GitRepo } from './rules'
 
 const LOCAL = 'refs/heads/'
 const ORIGIN = 'refs/remotes/origin/'
+const FETCH_TIMEOUT_MS = 45_000
 const SKIPPED_FOLDERS = new Set(['node_modules'])
 
 /** Repos up to two folders below `root`. */
@@ -31,18 +32,36 @@ export async function findRepos(root: string): Promise<string[]> {
 type Ref = { name: string; sha: string; at: number }
 
 /**
- * `git status` runs any filter program the settings name. Those in the person's global settings are
- * theirs, but a repo folder copied from someone else brings its own.
+ * Settings that make git run a program or change how it connects. Those in the person's global
+ * settings are theirs, but a repo folder copied from someone else brings its own.
  */
-async function readStatus(path: string): Promise<string> {
+const RUNS_ON_STATUS = /^filter\.[^]*\.(clean|process)$/
+const RUNS_ON_FETCH =
+  /^(core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|(credential|protocol|url)\.[^]*|remote\.[^]*\.(uploadpack|vcs))$/
+
+async function refuseOwnSettings(path: string, runs: RegExp, action: string): Promise<void> {
   const out = await run('git', ['config', '--includes', '--show-scope', '--name-only', '--null', '--list'], path)
   const fields = out.split('\0')
-  // Scope and name alternate. Plain comparisons, as a filter's name can hold almost any character.
-  const filter = fields.find((name, index) => index % 2 === 1 && ['local', 'worktree'].includes(fields[index - 1])
-    && name.startsWith('filter.') && (name.endsWith('.clean') || name.endsWith('.process')))
-  if (filter) throw new Error(`not read, as its own git settings run a program (${JSON.stringify(filter)})`)
+  // Scope and name alternate. `[^]` rather than `.`, as a name can hold line separators.
+  const found = fields.find((name, index) => index % 2 === 1 && ['local', 'worktree'].includes(fields[index - 1]) && runs.test(name))
+  if (found) throw new Error(`not ${action}, as its own git settings can run a program (${JSON.stringify(found)})`)
+}
+
+async function readStatus(path: string): Promise<string> {
+  await refuseOwnSettings(path, RUNS_ON_STATUS, 'read')
   // Looking inside submodules would apply their settings, which were not checked.
   return run('git', ['status', '--porcelain', '--ignore-submodules=dirty'], path)
+}
+
+/** Updates `origin/*` only, whatever refspec the repo sets: that could write to its branches. */
+export async function fetchOrigin(path: string): Promise<void> {
+  await refuseOwnSettings(path, RUNS_ON_FETCH, 'fetched')
+  await run('git', [
+    'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance',
+    // Empty: otherwise the repo's own refspec is applied as well.
+    '--refmap=',
+    'origin', '+refs/heads/*:refs/remotes/origin/*'
+  ], path, FETCH_TIMEOUT_MS)
 }
 
 async function readRefs(path: string, prefix: string): Promise<Ref[]> {
@@ -53,7 +72,7 @@ async function readRefs(path: string, prefix: string): Promise<Ref[]> {
   })
 }
 
-async function readBranch(path: string, local: Ref, origin: Ref | undefined): Promise<GitBranch> {
+async function readBranch(path: string, local: Ref, origin: Ref | undefined, released: Ref | undefined): Promise<GitBranch> {
   let ahead = 0
   let behind = 0
   if (origin && origin.sha !== local.sha) {
@@ -65,8 +84,16 @@ async function readBranch(path: string, local: Ref, origin: Ref | undefined): Pr
     originSha: origin?.sha ?? null,
     ahead,
     behind,
-    lastCommitAt: Math.max(local.at, origin?.at ?? 0)
+    lastCommitAt: Math.max(local.at, origin?.at ?? 0),
+    unreleasedAt: released ? await readUnreleasedAt(path, [local.sha, origin?.sha ?? local.sha], released) : null
   }
+}
+
+async function readUnreleasedAt(path: string, shas: string[], released: Ref): Promise<number | null> {
+  const out = await run('git', [
+    'log', '-1', '--no-show-signature', '--no-merges', '--first-parent', '--format=%ct', ...shas, '--not', released.sha
+  ], path)
+  return out.trim() ? Number(out) * 1000 : null
 }
 
 /** Only commits made on the branch itself: merged-in tickets and the release branch are other work. */
@@ -102,10 +129,11 @@ export async function readRepo(
   ])
   const mine = locals.filter((ref) => keys.isIn(ref.name, key))
   const originOf = (ref: Ref) => origins.find((origin) => origin.name === ref.name)
+  const released = origins.find((ref) => ref.name === releaseBranch)
   const tips = mine.flatMap((ref) => [ref.sha, originOf(ref)?.sha ?? ref.sha])
   const [branches, lastOwn] = await Promise.all([
-    Promise.all(mine.map((ref) => readBranch(path, ref, originOf(ref)))),
-    readLastOwn(path, tips, origins.find((ref) => ref.name === releaseBranch))
+    Promise.all(mine.map((ref) => readBranch(path, ref, originOf(ref), released))),
+    readLastOwn(path, tips, released)
   ])
   return {
     name: basename(path),

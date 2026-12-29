@@ -1,7 +1,7 @@
 // Checks what the person typed in Settings. Used by the panel too, so nothing from Node here.
 import { ticketKeys, type TicketKeys } from './keys'
 
-export type Config = { root: string; host: string; releaseBranch: string; keys: TicketKeys }
+export type Config = { root: string; host: string; releaseBranch: string; keys: TicketKeys; ticketUrl: string | null }
 
 /** Named as in Settings, with a hint on what to enter. */
 export type SettingProblem = { title: string; hint: string }
@@ -30,6 +30,11 @@ const SETTINGS: Record<string, SettingProblem & { isValid(value: unknown): boole
     title: 'Release branch',
     hint: 'a branch name such as main',
     isValid: (value) => /^[\w][\w./-]*$/.test(textOf(value))
+  },
+  ticketUrl: {
+    title: 'Ticket page address',
+    hint: 'empty, or an address that starts with https:// and ends where the ticket key goes',
+    isValid: (value) => textOf(value) === '' || /^https:\/\/[^\s/]+\/\S*$/.test(textOf(value))
   }
 }
 
@@ -46,6 +51,7 @@ export function parseConfig(settings: Record<string, unknown>, home: string): Co
     root: textOf(settings.reposFolder).replace(/^~(?=\/|$)/, home),
     host: textOf(settings.gitlabHost),
     releaseBranch: textOf(settings.releaseBranch),
-    keys: ticketKeys(prefixesIn(settings.ticketPrefixes))
+    keys: ticketKeys(prefixesIn(settings.ticketPrefixes)),
+    ticketUrl: textOf(settings.ticketUrl) || null
   }
 }

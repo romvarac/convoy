@@ -10,7 +10,7 @@ function repo(name: string, over: Partial<GitRepo> = {}): GitRepo {
   const branch = 'feature/APP-179-x'
   return {
     name, project: `g/${name}`, currentBranch: branch, dirty: false, lastOwn: null,
-    branches: [{ name: branch, originSha: `${name}-sha`, ahead: 0, behind: 0, lastCommitAt: NOW - HOUR }],
+    branches: [{ name: branch, originSha: `${name}-sha`, ahead: 0, behind: 0, lastCommitAt: NOW - HOUR, unreleasedAt: NOW - HOUR }],
     ...over
   }
 }
@@ -18,12 +18,13 @@ function mr(name: string, over: Partial<Mr> = {}): Mr {
   return {
     project: `g/${name}`, iid: 1, url: `https://gitlab.example.com/g/${name}/-/merge_requests/1`,
     title: 'feat(APP-179): x', state: 'open', draft: false, sourceBranch: 'feature/APP-179-x',
-    sha: `${name}-sha`, ci: 'success', conflict: 'no', committedAt: null, ...over
+    sha: `${name}-sha`, ci: 'success', conflict: 'no', committedAt: null, createdAt: NOW - 2 * DAY, mergedAt: null,
+    review: { openComments: 0, hasReviewer: false, approved: false }, ...over
   }
 }
 function build(over: Partial<TicketInput>) {
   return buildTicket({
-    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {},
+    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {},
     record: { mergeOrder: [], ignoreRepos: [], notes: [], decisions: [] }, problems: [], ...over
   })
 }
@@ -111,7 +112,7 @@ test('a branch that was never pushed says so', () => {
 })
 test('with several branches the sync item names the branch', () => {
   const r = repo('a')
-  r.branches.push({ name: 'feature/APP-179-dev', originSha: 'dev', ahead: 0, behind: 15, lastCommitAt: NOW })
+  r.branches.push({ name: 'feature/APP-179-dev', originSha: 'dev', ahead: 0, behind: 15, lastCommitAt: NOW, unreleasedAt: null })
   assert.deepEqual(texts(build({ repos: [r], mrs: [mr('a')] })), ['a: pull 15 on APP-179-dev'])
 })
 test('marks a repo stalled after more than 3 days without a commit', () => {
@@ -188,4 +189,57 @@ test('one shared GitLab failure is reported once', () => {
   const t = build({ repos: [repo('a'), repo('b')], searchFailure: 'Unauthenticated.',
     projectFailures: { 'g/a': 'Unauthenticated.', 'g/b': 'timed out' } })
   assert.deepEqual(t.problems, ['GitLab: Unauthenticated.', 'b: timed out'])
+})
+
+const waits = (t: ReturnType<typeof build>) => t.waiting.map((w) => [`${w.repo}: ${w.text}`, w.since])
+const review = (over: object) => ({ openComments: 0, hasReviewer: false, approved: false, ...over })
+
+test('open comments need the person', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { review: review({ openComments: 2, hasReviewer: true }) })] })
+  assert.deepEqual(texts(t), ['a: 2 open comments'])
+  assert.deepEqual(t.waiting, [])
+})
+test('an MR with a reviewer waits on them since it was opened', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { review: review({ hasReviewer: true }) })] })
+  assert.deepEqual(t.needs, [])
+  assert.deepEqual(waits(t), [['a: waiting for review', NOW - 2 * DAY]])
+})
+test('waits on nobody without a reviewer or once approved', () => {
+  const t = build({ repos: [repo('a'), repo('b')], mrs: [mr('a'), mr('b', { review: review({ hasReviewer: true, approved: true }) })] })
+  assert.deepEqual(t.waiting, [])
+})
+test('a review that could not be read does not hide the stage', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { review: null })] })
+  assert.equal(t.stage, 'open')
+  assert.deepEqual(t.waiting, [])
+})
+test('running CI is listed as waiting', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { ci: 'running' })] })
+  assert.deepEqual(waits(t), [['a: CI running', null]])
+})
+test('an ignored repo waits on nobody', () => {
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { ci: 'running' })], record: { mergeOrder: [], ignoreRepos: ['a'], notes: [], decisions: [] } })
+  assert.deepEqual(t.waiting, [])
+})
+const branchAt = (name: string, unreleasedAt: number | null) =>
+  ({ name, originSha: 'x', ahead: 0, behind: 0, lastCommitAt: NOW - HOUR, unreleasedAt })
+const mergedYesterday = mr('a', { state: 'merged', mergedAt: NOW - DAY, sourceBranch: 'feature/APP-179-old', review: null })
+test('new work after a merge puts the repo back at Code', () => {
+  const t = build({ repos: [repo('a', { branches: [branchAt('feature/APP-179-x', NOW - HOUR)] })], mrs: [mergedYesterday] })
+  assert.equal(t.stage, 'code')
+  assert.deepEqual(texts(t), ['a: new work without an MR'])
+})
+test('new work on the merged branch itself also counts', () => {
+  const t = build({ repos: [repo('a', { branches: [branchAt('feature/APP-179-old', NOW - HOUR)] })], mrs: [mergedYesterday] })
+  assert.equal(t.stage, 'code')
+})
+test('a squashed branch or one without unreleased commits stays merged', () => {
+  const branches = [branchAt('feature/APP-179-old', NOW - 2 * DAY), branchAt('feature/APP-179-y', null)]
+  const t = build({ repos: [repo('a', { branches })], mrs: [mergedYesterday] })
+  assert.equal(t.stage, 'merged')
+  assert.deepEqual(t.needs, [])
+})
+test('a merged repo with a draft for its new work stays as it was', () => {
+  const t = build({ repos: [repo('a')], mrs: [mergedYesterday, mr('a', { iid: 2, draft: true, sha: 'a-sha' })] })
+  assert.equal(t.stage, 'merged')
 })

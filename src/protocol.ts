@@ -2,7 +2,7 @@
 
 export type Stage = 'code' | 'ci' | 'open' | 'merged'
 
-/** Counts are as of the last fetch: the plugin never fetches. */
+/** Counts are as of the last fetch, which only the Fetch button runs. */
 export type Sync =
   | { kind: 'counts'; ahead: number; behind: number }
   | { kind: 'fetch-needed' }
@@ -16,7 +16,12 @@ export type MrView = {
   /** GitLab's pipeline status, `none` without a pipeline, `unknown` when the lookup failed. */
   ci: string
   conflict: 'yes' | 'no' | 'unknown'
+  createdAt: number
+  /** Null when it was not read: a merged one, or a failed lookup. */
+  review: Review | null
 }
+
+export type Review = { openComments: number; hasReviewer: boolean; approved: boolean }
 
 export type BranchView = {
   /** Null for merge requests whose branch is not in the local clone. */
@@ -40,6 +45,8 @@ export type RepoView = {
 }
 
 export type NeedView = { repo: string; text: string; url: string; linkText: string }
+/** `since`: when the waiting began, if known. */
+export type WaitView = NeedView & { since: number | null }
 export type Decision = { date: string; question: string; answer: string }
 
 /** What the person records about a ticket, kept in one JSON file per ticket. */
@@ -52,11 +59,14 @@ export type TicketRecord = {
 
 export type TicketView = {
   key: string
+  /** The ticket's page, when its address is set. */
+  url: string | null
   stage: Stage | null
   counts: { total: number; code: number; ci: number; merged: number; unknown: number }
   rightBranch: number
   next: string
   needs: NeedView[]
+  waiting: WaitView[]
   repos: RepoView[]
   lastWork: { repo: string; at: number; subject: string } | null
   record: TicketRecord
@@ -77,6 +87,8 @@ declare module 'orca' {
   interface PluginRequests {
     /** Every ticket with a local branch. Git only, no GitLab calls. */
     'tickets.list': { output: { tickets: TicketListItem[]; problems: string[] } }
+    /** Updates `origin/*` in the ticket's repos: never a branch or a file. */
+    'ticket.fetch': { input: { key: string }; output: { problems: string[] } }
     'ticket.get': { input: { key: string }; output: TicketView }
     'record.save': { input: { key: string; record: TicketRecord }; output: { saved: true } }
   }

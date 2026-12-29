@@ -5,10 +5,12 @@ import {
 import { describeBranch, describeCheckout, shortBranch } from './describe'
 import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
-import type { NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView } from './protocol'
+import type { NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView, WaitView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
 const REQUEST_TIMEOUT_MS = 90_000
+// The longest Orca allows.
+const FETCH_TIMEOUT_MS = 120_000
 const STAGE_NAMES: Record<Stage, string> = { code: 'Code', ci: 'CI', open: 'MR open', merged: 'Merged' }
 
 /** The open ticket; null shows the list. */
@@ -16,6 +18,8 @@ const selected = atom<string | null>(null)
 const ticket = atom<TicketView | null>(null)
 const list = atom<{ tickets: TicketListItem[]; problems: string[] } | null>(null)
 const isLoading = atom(false)
+const isFetching = atom(false)
+const fetchProblems = atom<string[]>([])
 const failure = atom<string | null>(null)
 /** Settings to fill in before anything can be read. */
 const missing = atom<SettingProblem[]>([])
@@ -53,6 +57,7 @@ async function load(): Promise<void> {
 function open(key: string | null): Promise<void> {
   set(selected, key)
   set(ticket, null)
+  set(fetchProblems, [])
   set(newNote, '')
   set(question, '')
   set(answer, '')
@@ -80,12 +85,13 @@ function showSetup(): void {
 }
 
 async function start(): Promise<void> {
-  followedKey = null
   const values = await settings.get()
   const problems = settingProblems(values)
   set(missing, problems)
   if (problems.length > 0) return showSetup()
   keys = parseConfig(values, '').keys
+  if (read(selected) !== null) return load()
+  followedKey = null
   const context = await host.call('workspace.readContext')
   if (!follow(context?.branch) && read(selected) === null) await load()
 }
@@ -96,6 +102,21 @@ export function setup(ctx: PanelContext): void {
   void restart()
   ctx.subscriptions.push(settings.onDidChange(() => void restart()))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => void follow(context?.branch)))
+}
+
+async function fetchRepos(key: string): Promise<void> {
+  set(isFetching, true)
+  set(fetchProblems, [])
+  try {
+    const { problems } = await plugin.request('ticket.fetch', { key }, { timeoutMs: FETCH_TIMEOUT_MS })
+    if (read(selected) !== key) return
+    set(fetchProblems, problems)
+    await load()
+  } catch (error) {
+    if (read(selected) === key) set(failure, (error as Error).message)
+  } finally {
+    set(isFetching, false)
+  }
 }
 
 async function saveRecord(change: Partial<TicketRecord>): Promise<boolean> {
@@ -137,10 +158,10 @@ async function saveOrder(): Promise<void> {
   if (await saveRecord({ mergeOrder })) set(orderDraft, null)
 }
 
-function Problems({ items }: { items: string[] }) {
+function Problems({ items, title = 'Some data is missing' }: { items: string[]; title?: string }) {
   if (items.length === 0) return null
   return (
-    <Callout tone="warning" title="Some data is missing">
+    <Callout tone="warning" title={title}>
       <Stack gap="xs">{items.map((item) => <Text key={item} size="xs">{item}</Text>)}</Stack>
     </Callout>
   )
@@ -193,6 +214,18 @@ function Count({ label, value, view }: { label: string; value: number; view: Tic
   )
 }
 
+function Wait({ wait }: { wait: WaitView }) {
+  return (
+    <Row justify="between">
+      <Stack gap="none">
+        <Text weight="medium">{wait.repo}</Text>
+        <Text size="xs" muted>{wait.text}{wait.since === null ? null : <>, MR opened <RelativeTime at={wait.since} /></>}</Text>
+      </Stack>
+      <Button variant="ghost" size="sm" onPress={() => shell.openExternal(wait.url)}>{wait.linkText}</Button>
+    </Row>
+  )
+}
+
 function Need({ need }: { need: NeedView }) {
   return (
     <Row justify="between">
@@ -202,7 +235,7 @@ function Need({ need }: { need: NeedView }) {
   )
 }
 
-function Repo({ repo }: { repo: RepoView }) {
+function Repo({ repo, now }: { repo: RepoView; now: number }) {
   const checkout = describeCheckout(repo)
   const isElsewhere = repo.checkout === 'other-branch' && repo.stage !== 'merged'
   const hasSeveral = repo.branches.length > 1
@@ -218,7 +251,7 @@ function Repo({ repo }: { repo: RepoView }) {
       {checkout ? <Text size="xs" tone={isElsewhere ? 'warning' : undefined} muted={!isElsewhere}>{checkout}</Text> : null}
       {repo.branches.map((branch) => (
         <Text key={branch.name ?? ''} size="xs" muted>
-          {hasSeveral && branch.name ? `${shortBranch(branch.name)}: ` : ''}{describeBranch(branch, repo.stage === null)}
+          {hasSeveral && branch.name ? `${shortBranch(branch.name)}: ` : ''}{describeBranch(branch, now, repo.stage === null)}
         </Text>
       ))}
     </Stack>
@@ -261,13 +294,17 @@ function EditRecord({ view }: { view: TicketView }) {
 }
 
 function Ticket({ view }: { view: TicketView }) {
-  const { counts, lastWork, record } = view
+  const { counts, lastWork, record, url } = view
+  const isBusyFetching = read(isFetching)
   return (
     <Stack gap="lg">
       <Stack gap="sm">
         <Row justify="between">
           <Heading level={1}>{view.key}</Heading>
-          <Badge tone="accent">{view.stage ? STAGE_NAMES[view.stage] : 'Stage ?'}</Badge>
+          <Row gap="sm">
+            {url === null ? null : <Button size="sm" variant="ghost" onPress={() => shell.openExternal(url)}>Open ticket</Button>}
+            <Badge tone="accent">{view.stage ? STAGE_NAMES[view.stage] : 'Stage ?'}</Badge>
+          </Row>
         </Row>
         <Grid columns={3} gap="sm">
           <Count label="Code" value={counts.code} view={view} />
@@ -277,10 +314,17 @@ function Ticket({ view }: { view: TicketView }) {
       </Stack>
       <Card><Stack gap="none"><Text size="xs" muted>Next</Text><Text weight="semibold">{view.next}</Text></Stack></Card>
       <Problems items={view.problems} />
+      <Problems items={read(fetchProblems)} title="Some repos were not fetched" />
       {view.needs.length > 0 ? (
         <Stack gap="sm">
           <Heading level={3}>Needs you</Heading>
           {view.needs.map((need) => <Need key={`${need.repo} ${need.text}`} need={need} />)}
+        </Stack>
+      ) : null}
+      {view.waiting.length > 0 ? (
+        <Stack gap="sm">
+          <Heading level={3}>Waiting on others</Heading>
+          {view.waiting.map((wait) => <Wait key={`${wait.url} ${wait.text}`} wait={wait} />)}
         </Stack>
       ) : null}
       {lastWork ? (
@@ -291,8 +335,16 @@ function Ticket({ view }: { view: TicketView }) {
       ) : null}
       <MergeOrder view={view} />
       <Stack gap="sm">
-        <Row justify="between"><Heading level={3}>Repos</Heading><Text size="xs" muted>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text></Row>
-        {view.repos.map((repo) => <Repo key={repo.name} repo={repo} />)}
+        <Row justify="between">
+          <Stack gap="none">
+            <Heading level={3}>Repos</Heading>
+            <Text size="xs" muted>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text>
+          </Stack>
+          <Button size="sm" variant="outline" disabled={isBusyFetching} onPress={() => fetchRepos(view.key)}>
+            {isBusyFetching ? 'Fetching…' : 'Fetch'}
+          </Button>
+        </Row>
+        {view.repos.map((repo) => <Repo key={repo.name} repo={repo} now={view.readAt} />)}
       </Stack>
       <Stack gap="sm">
         <Heading level={3}>Decisions</Heading>

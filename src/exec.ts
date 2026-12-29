@@ -8,7 +8,7 @@ const TOOL_FOLDERS = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
 const REASON_MAX_LENGTH = 200
 
 /** Runs a tool without a shell. Rejects with a one-line reason fit for the panel. */
-export function run(tool: 'git' | 'glab', args: string[], cwd?: string): Promise<string> {
+export function run(tool: 'git' | 'glab', args: string[], cwd?: string, timeoutMs = TIMEOUT_MS): Promise<string> {
   const env = {
     ...process.env,
     PATH: `${process.env.PATH ?? ''}:${TOOL_FOLDERS}`,
@@ -17,21 +17,23 @@ export function run(tool: 'git' | 'glab', args: string[], cwd?: string): Promise
     GIT_TERMINAL_PROMPT: '0',
     // Otherwise a partial clone may fetch, through whatever command its settings name.
     GIT_NO_LAZY_FETCH: '1',
+    // An `ext::` address is a command.
+    GIT_ALLOW_PROTOCOL: 'https:http:ssh:git:file',
     NO_COLOR: '1'
   }
   // A repo's own settings can name programs for git to run; reading a repo must not start them.
   const safeArgs = tool === 'git' ? ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args] : args
   return new Promise((resolve, reject) => {
-    execFile(tool, safeArgs, { cwd, env, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES }, (error, stdout, stderr) => {
+    execFile(tool, safeArgs, { cwd, env, timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout)
-      reject(new Error(reasonOf(tool, error, stderr), { cause: error }))
+      reject(new Error(reasonOf(tool, error, stderr, timeoutMs), { cause: error }))
     })
   })
 }
 
-function reasonOf(tool: string, error: Error & { code?: unknown; killed?: boolean }, stderr: string): string {
+function reasonOf(tool: string, error: Error & { code?: unknown; killed?: boolean }, stderr: string, timeoutMs: number): string {
   if (error.code === 'ENOENT') return `${tool} was not found`
-  if (error.killed) return `${tool} took longer than ${TIMEOUT_MS / 1000} s`
+  if (error.killed) return `${tool} took longer than ${timeoutMs / 1000} s`
   const lines = stderr.split('\n').map((line) => line.trim()).filter((line) => line && line !== 'ERROR')
   return (lines[0] ?? error.message).slice(0, REASON_MAX_LENGTH)
 }

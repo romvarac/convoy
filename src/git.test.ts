@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { ticketKeys } from './keys'
-import { findRepos, readBranchKeys, readRepo } from './git'
+import { fetchOrigin, findRepos, readBranchKeys, readRepo } from './git'
 
 const ME = 'me@example.com'
 const OPTIONS = { keys: ticketKeys(['APP']), releaseBranch: 'master' }
@@ -54,7 +54,7 @@ test('reads a clean pushed ticket branch', async () => {
   assert.equal(repo.currentBranch, BRANCH)
   assert.equal(repo.dirty, false)
   assert.deepEqual(repo.branches, [{ name: BRANCH, originSha: git(path, ['rev-parse', 'HEAD']), ahead: 0, behind: 0,
-    lastCommitAt: Date.parse('2026-12-21T00:00:00Z') }])
+    lastCommitAt: Date.parse('2026-12-21T00:00:00Z'), unreleasedAt: Date.parse('2026-12-21T00:00:00Z') }])
 })
 test('counts commits to push and to pull', async () => {
   const { path } = clone()
@@ -149,3 +149,55 @@ for (const name of ['x', 'x\u2028y', 'x\ry']) for (const kind of ['clean', 'proc
     assert.equal(existsSync(ran), false)
   })
 }
+
+test('dates the newest commit that is not in the release branch', async () => {
+  const { path } = clone()
+  assert.equal((await readRepo(path, 'APP-179', OPTIONS)).branches[0].unreleasedAt, Date.parse('2026-12-21T00:00:00Z'))
+  git(path, ['update-ref', 'refs/remotes/origin/master', 'HEAD'])
+  assert.equal((await readRepo(path, 'APP-179', OPTIONS)).branches[0].unreleasedAt, null)
+})
+
+/** The clone again, with an origin that can be fetched and has a commit the clone lacks. */
+function behind() {
+  const { root, path } = clone()
+  const origin = join(root, 'origin.git')
+  git(path, ['remote', 'set-url', 'origin', origin])
+  const other = join(root, 'other')
+  git(root, ['clone', '-q', '-b', BRANCH, origin, other])
+  commit(other, 'from a teammate')
+  git(other, ['push', '-q', 'origin', BRANCH])
+  return { root, path, newest: git(other, ['rev-parse', 'HEAD']) }
+}
+test('fetching updates what is known of origin, and no branch or file', async () => {
+  const { path, newest } = behind()
+  writeFileSync(join(path, 'mine.txt'), 'unsaved work')
+  const before = [git(path, ['rev-parse', 'HEAD']), git(path, ['status', '--porcelain', '-b']).split('\n').slice(1)]
+  await fetchOrigin(path)
+  assert.equal(git(path, ['rev-parse', `origin/${BRANCH}`]), newest)
+  assert.deepEqual([git(path, ['rev-parse', 'HEAD']), git(path, ['status', '--porcelain', '-b']).split('\n').slice(1)], before)
+})
+test('fetching ignores a refspec that would overwrite local branches', async () => {
+  const { path } = behind()
+  git(path, ['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*'])
+  git(path, ['checkout', '-q', 'master'])
+  const before = git(path, ['rev-parse', BRANCH])
+  await fetchOrigin(path)
+  assert.equal(git(path, ['rev-parse', BRANCH]), before)
+})
+for (const setting of ['core.sshCommand', 'core.gitProxy', 'core.askPass', 'core.alternateRefsCommand', 'credential.helper',
+  'credential.https://x.helper', 'remote.origin.uploadpack', 'remote.origin.vcs', 'protocol.ext.allow', 'url.ext::x.insteadOf']) {
+  test(`does not fetch in a repo whose own settings have ${setting}`, async () => {
+    const { root, path } = behind()
+    const { ran, script } = trap(root)
+    git(path, ['config', setting, script])
+    await assert.rejects(fetchOrigin(path), /own git settings/)
+    assert.equal(existsSync(ran), false)
+  })
+}
+test('does not run a remote address that is a command', async () => {
+  const { root, path } = clone()
+  const { ran, script } = trap(root)
+  git(path, ['remote', 'set-url', 'origin', `ext::${script}`])
+  await assert.rejects(fetchOrigin(path))
+  assert.equal(existsSync(ran), false)
+})
