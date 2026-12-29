@@ -8,8 +8,10 @@ import type { TicketKeys } from './keys'
 import type { BranchChanges, ChangedFile } from './protocol'
 import type { GitBranch, GitRepo } from './rules'
 
-/** Named like `shop-dev` or `shopdev`. */
-const isDevName = (name: string) => name.endsWith('dev')
+/** How dev branches end, the likelier first: `shop-dev`, `shopdev` or `deploy-test`, but not `latest`. */
+const DEV_ENDINGS = ['dev', '-test']
+const devEnding = (name: string) => DEV_ENDINGS.findIndex((ending) => name.endsWith(ending))
+const isDevName = (name: string) => devEnding(name) !== -1
 
 const LOCAL = 'refs/heads/'
 const ORIGIN = 'refs/remotes/origin/'
@@ -99,7 +101,7 @@ export async function fetchOrigin(path: string): Promise<void> {
   if (!(await readRefs(path, ORIGIN)).some(({ name }) => isDevName(name))) return
   await run('git', [
     'fetch', '--quiet', '--prune', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--refmap=',
-    'origin', '+refs/heads/*dev:refs/remotes/origin/*dev'
+    'origin', ...DEV_ENDINGS.map((ending) => `+refs/heads/*${ending}:refs/remotes/origin/*${ending}`)
   ], path, FETCH_TIMEOUT_MS)
 }
 
@@ -181,7 +183,7 @@ export async function readRepo(
   const isDev = (name: string) => name !== releaseBranch && (name === setDev || isDevName(name))
   // One dev branch often takes every ticket, so its name says nothing about this one.
   const devBranches = origins.filter(({ name }) => isDev(name) && (!setDev || name === setDev))
-    .map(({ name, at }) => ({ name, lastCommitAt: at })).sort((a, b) => b.lastCommitAt - a.lastCommitAt)
+    .map(({ name, at }) => ({ name, lastCommitAt: at })).sort((a, b) => devEnding(a.name) - devEnding(b.name) || b.lastCommitAt - a.lastCommitAt)
   const tips = mine.flatMap((ref) => [ref.sha, originOf(ref)?.sha ?? ref.sha])
   const [branches, lastOwn] = await Promise.all([
     Promise.all(mine.map((ref) => readBranch(path, ref, { origin: originOf(ref), released, dev: devBranches[0]?.name, isDev: isDev(ref.name) }))),

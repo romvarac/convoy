@@ -28,7 +28,7 @@ export type GitRepo = {
   dirty: boolean
   /** Only this ticket's branches. */
   branches: GitBranch[]
-  /** The dev branch set for the repo, or every one on origin, the most recently used first. */
+  /** The dev branch set for the repo, or every one on origin, the likeliest first. */
   devBranches: DevBranch[]
   /** The person's newest commit on those branches. */
   lastOwn: { at: number; subject: string } | null

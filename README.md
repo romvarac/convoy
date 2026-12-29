@@ -15,8 +15,8 @@ Convoy changes a repo, or GitLab, only when you press one of these:
 - **Push** sends your ticket branch to GitLab. It never forces, and refuses when GitLab has commits you do not.
 - **Merge to …dev** also **changes GitLab**. After you confirm, it merges the ticket branch,
   as GitLab has it, into a dev branch and pushes that. Your files and checked-out branch stay as they are.
-  Any branch on GitLab whose name ends in `dev` counts, unless you set one for the repo, and the most
-  recently used one is offered
+  Any branch on GitLab whose name ends in `dev` or `-test` counts, unless you set one for the repo. Those
+  ending in `dev` come first, and of these the most recently used one is offered
   first. It never creates a dev branch.
 
 A merge with conflicts changes nothing and names the files, for you to merge in the terminal.
@@ -31,10 +31,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.4.0](https://github.com/romvarac/convoy/releases/tag/v0.4.0)
+Current version: [v0.4.1](https://github.com/romvarac/convoy/releases/tag/v0.4.1)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.4.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.4.1
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files

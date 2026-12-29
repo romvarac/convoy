@@ -245,3 +245,22 @@ test('takes only the dev branch that is set for a repo, and never the release br
   assert.deepEqual(await read('svc', 'master'), [[], []])
   assert.deepEqual(await read('other', 'develop'), [[DEV], []])
 })
+test('counts branches ending in -test as dev branches, after those ending in dev', async () => {
+  const { path, other } = mergeable()
+  const push = (name: string, at: string) => { commit(other, 'x', at); git(other, ['push', '-q', 'origin', `HEAD:refs/heads/${name}`]) }
+  push('feature/APP-1-deploy-test', '2026-12-28T00:00:00Z')
+  push('feature/APP-2-test', '2026-12-29T00:00:00Z')
+  push('feature/APP-3-latest', '2026-12-29T01:00:00Z')
+  await fetchOrigin(path)
+  const names = async () => {
+    const url = git(path, ['remote', 'get-url', 'origin'])
+    git(path, ['remote', 'set-url', 'origin', 'git@gitlab.example.com:team/group/svc.git'])
+    const { devBranches } = await readRepo(path, 'APP-179', OPTIONS)
+    git(path, ['remote', 'set-url', 'origin', url])
+    return devBranches.map(({ name }) => name)
+  }
+  assert.deepEqual(await names(), [DEV, 'feature/APP-2-test', 'feature/APP-1-deploy-test'])
+  git(other, ['push', '-q', 'origin', '--delete', 'feature/APP-2-test', DEV])
+  await fetchOrigin(path)
+  assert.deepEqual(await names(), ['feature/APP-1-deploy-test'])
+})
