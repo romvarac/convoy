@@ -8,7 +8,7 @@ import type { Config } from './config'
 import type { TicketKeys } from './keys'
 import type { TicketListItem, TicketView } from './protocol'
 import { loadRecord, saveRecord } from './record'
-import { buildTicket, STALLED_AFTER_MS } from './rules'
+import { buildTicket, isDevBranch, STALLED_AFTER_MS } from './rules'
 
 export type Deps = {
   /** Read on every request, so a changed setting applies at once. */
@@ -184,8 +184,9 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('repo.mergeToDev', async (input) => {
     const config = await deps.loadConfig()
     const path = await requireBranch(config, input)
-    const { key, devBranches } = await findBranches(config, input.key, input.repo)
-    if (!devBranches.includes(input.dev)) throw new Error(`${input.dev} is not a dev branch of ${key}`)
+    if (isDevBranch(input.branch)) throw new Error(`${input.branch} is itself a dev branch`)
+    const { devBranches } = await findBranches(config, input.key, input.repo)
+    if (!devBranches.some(({ name }) => name === input.dev)) throw new Error(`${input.dev} is not a dev branch of ${input.repo}`)
     return { message: await mergeToDev(path, input.branch, input.dev) }
   })
   orca.panels.handle('repo.openFile', async ({ repo, path }) => {

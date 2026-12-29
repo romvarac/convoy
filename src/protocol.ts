@@ -32,6 +32,9 @@ export type BranchView = {
   createMrUrl: string | null
 }
 
+/** A branch on GitLab, as of the last fetch, that tickets are merged into for testing. */
+export type DevBranch = { name: string; lastCommitAt: number }
+
 export type RepoView = {
   name: string
   ignored: boolean
@@ -44,8 +47,8 @@ export type RepoView = {
   lastCommitUncertain: boolean
   stalled: boolean
   branches: BranchView[]
-  /** The ticket's dev branches on GitLab that the checked-out branch can be merged into. */
-  devTargets: string[]
+  /** What can be merged to dev: `branch` into any of `targets`, the most recently used first. */
+  devMerge: { branch: string; targets: DevBranch[] } | null
 }
 
 /** `added` and `removed` count lines, and are null for a binary file. */

@@ -1,6 +1,6 @@
 // Turns what git and GitLab said into what the panel shows. No I/O here.
 import type { TicketKeys } from './keys'
-import type { BranchView, MrView, NeedView, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView } from './protocol'
+import type { BranchView, MrView, NeedView, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView, DevBranch } from './protocol'
 
 export const STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000
 
@@ -22,8 +22,8 @@ export type GitRepo = {
   dirty: boolean
   /** Only this ticket's branches. */
   branches: GitBranch[]
-  /** Its dev branches on origin, as of the last fetch. */
-  devBranches: string[]
+  /** Every dev branch on origin, the most recently used first. */
+  devBranches: DevBranch[]
   /** The person's newest commit on those branches. */
   lastOwn: { at: number; subject: string } | null
 }
@@ -130,6 +130,16 @@ function checkoutOf(git: GitRepo | undefined): RepoView['checkout'] {
   return git.branches.some((branch) => branch.name === git.currentBranch) ? 'ok' : 'other-branch'
 }
 
+/** Named like `shop-dev` or `shopdev`. */
+export const isDevBranch = (name: string) => name.endsWith('dev')
+
+function devMergeOf({ branches, currentBranch, devBranches }: GitRepo): RepoView['devMerge'] {
+  const names = branches.map(({ name }) => name).filter((name) => !isDevBranch(name))
+  // Of several, only the checked-out one is surely meant.
+  const branch = names.length === 1 ? names[0] : names.find((name) => name === currentBranch)
+  return branch && devBranches.length > 0 ? { branch, targets: devBranches } : null
+}
+
 function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: TicketInput) {
   const name = git?.name ?? project.slice(project.lastIndexOf('/') + 1)
   // A search that failed may have hidden a merge request, so "none found" proves nothing.
@@ -160,19 +170,17 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
 
   const dates = [...local.map((branch) => branch.lastCommitAt), ...elsewhere.flatMap((mr) => mr.committedAt ?? [])]
   const lastCommitAt = dates.length > 0 ? Math.max(...dates) : null
-  const current = git?.currentBranch ?? null
-  const canMergeToDev = git && current !== null && !git.devBranches.includes(current) && local.some((branch) => branch.name === current)
   const view: RepoView = {
     name,
     ignored: input.record.ignoreRepos.includes(name),
     checkout: checkoutOf(git),
-    currentBranch: current,
+    currentBranch: git?.currentBranch ?? null,
     stage,
     lastCommitAt,
     lastCommitUncertain: branches.some((branch) => branch.sync?.kind === 'fetch-needed'),
     stalled: !isMerged && lastCommitAt !== null && input.now - lastCommitAt > STALLED_AFTER_MS,
     branches,
-    devTargets: canMergeToDev ? git.devBranches : []
+    devMerge: git && !isMerged ? devMergeOf(git) : null
   }
 
   const needs: Need[] = []

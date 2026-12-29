@@ -482,10 +482,73 @@ test('neither gets the latest nor merges to dev in a repo whose own settings may
     git(path, ['config', '--unset', setting])
   }
 })
-test('finds the dev branches of the ticket on origin', async () => {
+test('finds every dev branch on origin, whatever its ticket, the most recently used first', async () => {
   const { path, other } = mergeable()
-  for (const name of ['feature/APP-1790-dev', 'feature/APP-179dev', 'feature/APP-179-device', 'app-dev']) git(other, ['push', '-q', 'origin', `HEAD:refs/heads/${name}`])
+  const push = (name: string, at: string) => { commit(other, 'x', at); git(other, ['push', '-q', 'origin', `HEAD:refs/heads/${name}`]) }
+  push('feature/APP-102-dev', '2026-12-29T00:00:00Z')
+  push('shopdev', '2026-12-28T00:00:00Z')
+  push('feature/APP-179-device', '2026-12-29T01:00:00Z')
+  push('develop', '2026-12-29T01:00:00Z')
   await fetchOrigin(path)
   git(path, ['remote', 'set-url', 'origin', 'git@gitlab.example.com:team/group/svc.git'])
-  assert.deepEqual((await readRepo(path, 'APP-179', OPTIONS)).devBranches, [DEV, 'feature/APP-179dev'])
+  assert.deepEqual((await readRepo(path, 'APP-179', OPTIONS)).devBranches, [
+    { name: 'feature/APP-102-dev', lastCommitAt: Date.parse('2026-12-29T00:00:00Z') },
+    { name: 'shopdev', lastCommitAt: Date.parse('2026-12-28T00:00:00Z') },
+    { name: DEV, lastCommitAt: Date.parse('2026-12-20T00:00:00Z') }
+  ])
+  assert.deepEqual((await readRepo(path, 'APP-179', { ...OPTIONS, releaseBranch: 'shopdev' })).devBranches.map(({ name }) => name), ['feature/APP-102-dev', DEV])
+})
+test('does not merge to dev when the repo would push somewhere other than origin', async () => {
+  for (const setting of ['remote.origin.pushurl', 'remote.origin.url']) {
+    const { root, path, onOrigin } = mergeable()
+    const elsewhere = join(root, 'elsewhere.git')
+    git(root, ['init', '-q', '--bare', elsewhere])
+    git(path, ['config', '--add', setting, elsewhere])
+    const before = onOrigin(DEV)
+    await assert.rejects(mergeToDev(path, BRANCH, DEV), /not merged: this repo pushes to another address/)
+    assert.equal(onOrigin(DEV), before)
+    assert.equal(git(elsewhere, ['for-each-ref']), '')
+  }
+})
+test('merges to dev when the push address is set to the same as origin', async () => {
+  const { path } = mergeable()
+  git(path, ['config', 'remote.origin.pushurl', git(path, ['config', 'remote.origin.url'])])
+  assert.equal(await mergeToDev(path, BRANCH, DEV), 'Merged into feature/APP-179-dev and pushed.')
+})
+test('never brings back a dev branch that was deleted on GitLab, and stops offering it', async () => {
+  const { root, path } = mergeable()
+  git(join(root, 'origin.git'), ['branch', 'feature/APP-5', 'master'])
+  await fetchOrigin(path)
+  git(join(root, 'origin.git'), ['branch', '-D', DEV, 'feature/APP-5'])
+  await assert.rejects(mergeToDev(path, BRANCH, DEV), /GitLab has no branch feature\/APP-179-dev/)
+  assert.equal(git(join(root, 'origin.git'), ['branch', '--list', DEV]), '')
+  assert.equal(git(path, ['branch', '-r', '--list', `origin/${DEV}`]), '')
+  // Another branch that GitLab deleted, as it does after a merge, stays known: its commits still count.
+  assert.equal(git(path, ['branch', '-r', '--list', 'origin/feature/APP-5']), 'origin/feature/APP-5')
+})
+test('says in the words of GitLab why it refused a push to dev', async () => {
+  const { root, path, onOrigin } = mergeable()
+  const before = onOrigin(DEV)
+  writeFileSync(join(root, 'origin.git', 'hooks', 'pre-receive'), '#!/bin/sh\necho >&2; echo "=====" >&2; echo "GitLab: You are not allowed to push code to protected branches." >&2; exit 1\n', { mode: 0o755 })
+  await assert.rejects(mergeToDev(path, BRANCH, DEV), /^Error: GitLab: You are not allowed to push code to protected branches\.$/)
+  assert.equal(onOrigin(DEV), before)
+})
+test('does not push to dev when it was deleted or moved after it was read', async () => {
+  for (const change of [['branch', '-D', DEV], ['branch', '-f', DEV, 'master']]) {
+    const { root, path } = mergeable()
+    const origin = join(root, 'origin.git')
+    // Runs between reading dev and pushing, as the push starts.
+    const hook = join(root, 'change.sh')
+    writeFileSync(hook, `#!/bin/sh\nunset GIT_DIR\ngit -C '${origin}' ${change.join(' ')} >/dev/null 2>&1\nexec git-receive-pack "$@"\n`, { mode: 0o755 })
+    const real = process.env.GIT_CONFIG_GLOBAL
+    writeFileSync(join(root, 'global'), `[remote "origin"]\n\treceivepack = ${hook}\n`)
+    process.env.GIT_CONFIG_GLOBAL = join(root, 'global')
+    try {
+      await assert.rejects(mergeToDev(path, BRANCH, DEV), /stale info/)
+    } finally {
+      if (real === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = real
+    }
+    assert.equal(git(origin, ['for-each-ref', '--format=%(objectname)', `refs/heads/${DEV}`]), change[1] === '-D' ? '' : git(origin, ['rev-parse', 'master']))
+  }
 })

@@ -41,6 +41,8 @@ export function run(tool: 'git' | 'glab', args: string[], cwd?: string, timeoutM
 function reasonOf(tool: string, error: Error & { code?: unknown; killed?: boolean }, stderr: string, timeoutMs: number): string {
   if (error.code === 'ENOENT') return `${tool} was not found`
   if (error.killed) return `${tool} took longer than ${timeoutMs / 1000} s`
-  const lines = stderr.split('\n').map((line) => line.trim()).filter((line) => line && line !== 'ERROR')
+  // A refused push starts with the address, and GitLab puts its reason between empty lines and rulers.
+  const lines = stderr.split('\n').map((line) => line.replace(/^remote:/, '').trim())
+    .filter((line) => line && line !== 'ERROR' && !/^(=+$|To )/.test(line))
   return (lines[0] ?? error.message).slice(0, REASON_MAX_LENGTH)
 }

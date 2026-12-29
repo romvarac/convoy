@@ -271,11 +271,19 @@ test('marks failed CI and conflicts as broken, and nothing else', () => {
   const t = build({ repos: [repo('a'), repo('b')], mrs: [mr('a', { ci: 'failed', conflict: 'yes', review: review({ openComments: 1 }) })] })
   assert.deepEqual(t.needs.map((n) => [n.text, n.isBroken]), [['CI failed', true], ['resolve conflict', true], ['1 open comment', false], ['no MR', false]])
 })
-test('offers to merge to dev from a checked-out ticket branch that is not itself a dev branch', () => {
-  const dev = 'feature/APP-179-dev'
-  const targets = (over: Partial<GitRepo>) => build({ repos: [repo('a', { devBranches: [dev], ...over })] }).repos[0].devTargets
-  assert.deepEqual(targets({}), [dev])
-  assert.deepEqual(targets({ currentBranch: 'master' }), [])
-  assert.deepEqual(targets({ currentBranch: dev, branches: [{ ...repo('a').branches[0], name: dev }] }), [])
-  assert.deepEqual(build({ repos: [repo('a')] }).repos[0].devTargets, [])
+test('offers to merge the ticket branch to dev, whichever branch is checked out', () => {
+  const devBranches = [{ name: 'feature/OPS-3-dev', lastCommitAt: NOW }]
+  const [own] = repo('a').branches
+  const other = { ...own, name: 'feature/APP-179-y' }
+  const dev = { ...own, name: 'feature/APP-179-dev' }
+  const devMerge = (over: Partial<GitRepo>) => build({ repos: [repo('a', { devBranches, ...over })] }).repos[0].devMerge
+  assert.deepEqual(devMerge({}), { branch: own.name, targets: devBranches })
+  assert.deepEqual(devMerge({ currentBranch: 'master' }), { branch: own.name, targets: devBranches })
+  assert.equal(devMerge({ currentBranch: other.name, branches: [own, other] })?.branch, other.name)
+  assert.equal(devMerge({ currentBranch: dev.name, branches: [own, dev] })?.branch, own.name)
+  // Which of the two is meant is not known until one is checked out.
+  assert.equal(devMerge({ currentBranch: 'master', branches: [own, other] }), null)
+  assert.equal(devMerge({ currentBranch: dev.name, branches: [dev] }), null)
+  assert.equal(devMerge({ devBranches: [] }), null)
+  assert.equal(build({ repos: [repo('a', { devBranches })], mrs: [mr('a', { state: 'merged', mergedAt: NOW })] }).repos[0].devMerge, null)
 })

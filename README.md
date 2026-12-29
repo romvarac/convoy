@@ -11,9 +11,9 @@ Convoy changes a repo, or GitLab, only when you press one of these:
   have, or when it would overwrite a file that is uncommitted or ignored by git.
 - **Get latest** fetches, then merges the release branch into the checked-out ticket branch. It pushes
   nothing, and refuses when the repo has uncommitted files or the branch is behind GitLab.
-- **Merge to …dev** is the only one that **changes GitLab**. After you confirm, it merges the checked-out
-  branch, as GitLab has it, into the ticket's dev branch and pushes that. Your files stay as they are. It
-  shows for branches on GitLab that have the ticket key and end in `dev`, such as `feature/APP-179-dev`.
+- **Merge to …dev** is the only one that **changes GitLab**. After you confirm, it merges the ticket branch,
+  as GitLab has it, into a dev branch and pushes that. Your files and checked-out branch stay as they are.
+  Any branch on GitLab whose name ends in `dev` counts, and the most recently used one is offered first. It never creates a dev branch.
 
 A merge with conflicts changes nothing and names the files, for you to merge in the terminal.
 These do not run the repo's git hooks. Your notes are kept in `~/.local/share/convoy/<ticket>.json`.
@@ -26,10 +26,10 @@ These do not run the repo's git hooks. Your notes are kept in `~/.local/share/co
 
 ## Add it to Orca
 
-Current version: [v0.2.0](https://github.com/romvarac/convoy/releases/tag/v0.2.0)
+Current version: [v0.2.1](https://github.com/romvarac/convoy/releases/tag/v0.2.1)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.2.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.2.1
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files

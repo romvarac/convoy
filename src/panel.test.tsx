@@ -411,7 +411,7 @@ test('gets the latest for a checked-out branch, says what it did, and reads the 
   await view.unmount()
 })
 const DEV = 'feature/APP-179-dev'
-const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { devTargets: [DEV] })] })
+const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: 'master', checkout: 'other-branch', devMerge: { branch: BRANCH, targets: [{ name: DEV, lastCommitAt: NOW - 2 * 3_600_000 }, { name: 'feature/OPS-3-dev', lastCommitAt: 0 }] } })] })
 test('merges to dev only after a second press', async () => {
   const s = start({ branch: BRANCH, ticket: withDev })
   const view = await s.view
@@ -447,5 +447,30 @@ test('says why a merge to dev was refused, and offers it again', async () => {
   await view.press({ text: 'Merge and push' })
   assert.ok(view.find({ text: 'not merged: conflicts in a.go' }))
   assert.ok(view.find({ text: 'Merge to APP-179-dev' }))
+  await view.unmount()
+})
+test('offers the dev branch in use first, and the others after one more press', async () => {
+  const s = start({ branch: BRANCH, ticket: withDev })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(view.find({ text: 'Merge to OPS-3-dev' }), null)
+  await view.press({ text: 'Other dev branches' })
+  await view.press({ text: 'Merge to OPS-3-dev' })
+  assert.ok(view.find({ label: 'Push to OPS-3-dev?' }))
+  await view.press({ text: 'Merge and push' })
+  assert.deepEqual(s.acts, [['mergeToDev', { key: 'APP-179', repo: 'web-app', branch: BRANCH, dev: 'feature/OPS-3-dev' }]])
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(view.find({ text: 'Merge to OPS-3-dev' }), null)
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('has no button for other dev branches when there is only one', async () => {
+  const [web] = withDev().repos
+  const one = { ...web, devMerge: { branch: BRANCH, targets: [{ name: DEV, lastCommitAt: NOW }] } }
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [one] }) }).view
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.ok(view.find({ text: 'Merge to APP-179-dev' }))
+  assert.equal(view.find({ text: 'Other dev branches' }), null)
   await view.unmount()
 })

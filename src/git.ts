@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { run, ToolError } from './exec'
 import type { TicketKeys } from './keys'
 import type { BranchChanges, ChangedFile } from './protocol'
-import type { GitBranch, GitRepo } from './rules'
+import { isDevBranch, type GitBranch, type GitRepo } from './rules'
 
 const LOCAL = 'refs/heads/'
 const ORIGIN = 'refs/remotes/origin/'
@@ -91,6 +91,12 @@ export async function fetchOrigin(path: string): Promise<void> {
     '--refmap=',
     'origin', '+refs/heads/*:refs/remotes/origin/*'
   ], path, FETCH_TIMEOUT_MS)
+  // Only dev branches are forgotten once GitLab deletes them: a merged ticket branch still tells what was pushed.
+  if (!(await readRefs(path, ORIGIN)).some(({ name }) => isDevBranch(name))) return
+  await run('git', [
+    'fetch', '--quiet', '--prune', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--refmap=',
+    'origin', '+refs/heads/*dev:refs/remotes/origin/*dev'
+  ], path, FETCH_TIMEOUT_MS)
 }
 
 async function readRefs(path: string, prefix: string): Promise<Ref[]> {
@@ -138,9 +144,6 @@ async function readLastOwn(path: string, shas: string[], released: Ref | undefin
   return match ? { at: Number(match[1]) * 1000, subject: match[2] } : null
 }
 
-/** Named like `APP-179-dev` or `APP-179dev`. */
-export const isDevBranch = (name: string) => name.endsWith('dev')
-
 function projectOf(remoteUrl: string): string {
   const match = /^(?:[a-z]+:\/\/[^/]+\/|[^/:]+:)(.+?)(?:\.git)?\/?$/.exec(remoteUrl.trim())
   if (!match) throw new Error(`cannot read the GitLab project from ${remoteUrl.trim()}`)
@@ -173,7 +176,9 @@ export async function readRepo(
     currentBranch: current.trim() || null,
     dirty: status !== '',
     branches,
-    devBranches: origins.map((ref) => ref.name).filter((name) => isDevBranch(name) && keys.isIn(name, key)),
+    // One dev branch often takes every ticket, so its name says nothing about this one.
+    devBranches: origins.filter(({ name }) => isDevBranch(name) && name !== releaseBranch)
+      .map(({ name, at }) => ({ name, lastCommitAt: at })).sort((a, b) => b.lastCommitAt - a.lastCommitAt),
     lastOwn
   }
 }
@@ -319,15 +324,20 @@ export async function getLatest(path: string, branch: string, releaseBranch: str
 
 /** Merges `branch` into `dev`, both as GitLab has them, and pushes `dev`. Checks nothing out. Says what it did. */
 export async function mergeToDev(path: string, branch: string, dev: string): Promise<string> {
+  // A repo can name other addresses to push to than the one it fetches from.
+  const out = await run('git', ['config', '--includes', '--null', '--get-regexp', '^remote\\.origin\\.(push)?url$'], path)
+  // Each is the name, a line break and the address.
+  const addresses = new Set(out.split('\0').filter(Boolean).map((entry) => entry.slice(entry.indexOf('\n') + 1)))
+  if (addresses.size !== 1) throw new Error('not merged: this repo pushes to another address than it fetches from')
   await fetchOrigin(path)
   const [source, target] = [await requireOrigin(path, branch), await requireOrigin(path, dev)]
   const unpushed = await countNew(path, source, `${LOCAL}${branch}`)
   if (unpushed > 0) throw new Error(`not merged: the branch has ${commits(unpushed)} that GitLab does not have, so push first`)
   if (await countNew(path, target, source) === 0) return `${dev} already has this branch.`
   const merged = await mergeCommits(path, target, source, dev, `Merge branch '${branch}' into ${dev}`)
-  // Without force, so GitLab refuses it when someone else pushed to dev meanwhile.
+  // Refused unless dev is still where it was read: a plain push would bring back a deleted branch.
   await run('git', [
-    'push', '--quiet', '--no-follow-tags', '--recurse-submodules=no', 'origin', `${merged}:${LOCAL}${dev}`
+    'push', '--quiet', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${LOCAL}${dev}:${target}`, 'origin', `${merged}:${LOCAL}${dev}`
   ], path, CHANGE_TIMEOUT_MS)
   return `Merged into ${dev} and pushed.`
 }

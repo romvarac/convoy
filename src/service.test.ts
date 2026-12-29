@@ -139,6 +139,12 @@ test('gets the latest and merges to dev only for the branches of the ticket', as
   await assert.rejects(() => worker.request('repo.getLatest', { key: 'APP-1', repo: 'a', branch: 'master' }), /not a branch of APP-1/)
   await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'master', dev: 'feature/APP-1-dev' }), /not a branch of APP-1/)
   for (const dev of ['master', 'feature/APP-2-dev', 'feature/APP-1']) {
-    await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'feature/APP-1', dev }), /not a dev branch of APP-1/)
+    await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'feature/APP-1', dev }), /not a dev branch of a/)
   }
+})
+test('does not merge one dev branch into another', async () => {
+  const s = setup({ a: 'feature/APP-1-dev' })
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/shop-dev', 'HEAD'], { cwd: join(s.config.root, 'a') })
+  const worker = await s.start()
+  await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'feature/APP-1-dev', dev: 'shop-dev' }), /is itself a dev branch/)
 })

@@ -31,6 +31,7 @@ const repoFailure = atom<string | null>(null)
 const repoNotice = atom<string | null>(null)
 /** The dev branch that a second press merges into and pushes. */
 const devToConfirm = atom<string | null>(null)
+const showsAllDev = atom(false)
 /** An action is changing files, so no other may start. */
 const isActing = atom(false)
 const failure = atom<string | null>(null)
@@ -77,6 +78,7 @@ function showRepo(name: string | null): void {
   set(repoFailure, null)
   set(repoNotice, null)
   set(devToConfirm, null)
+  set(showsAllDev, false)
 }
 
 /** Runs `ask`, and drops its answer when another repo or file was opened meanwhile. */
@@ -417,6 +419,8 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
   const isBusy = read(isActing)
   const current = repo.branches.find(({ name }) => name !== null && name === repo.currentBranch)
   const sync = current?.sync
+  const targets = repo.devMerge?.targets ?? []
+  const shownDev = read(showsAllDev) ? targets : targets.slice(0, 1)
   const canPull = sync?.kind === 'fetch-needed' || (sync?.kind === 'counts' && sync.behind > 0 && sync.ahead === 0)
   return (
     <>
@@ -428,11 +432,14 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
         <Button size="sm" variant="outline" disabled={isBusy} tooltip="Merge the release branch into this one"
           onPress={() => getLatest(ticketKey, repo.name, current.name ?? '')}>Get latest</Button>
       ) : null}
-      {repo.devTargets.map((dev) => (
-        <Button key={dev} size="sm" variant="outline" disabled={isBusy} onPress={() => set(devToConfirm, dev)}>
-          {`Merge to ${shortBranch(dev)}`}
+      {shownDev.map(({ name }) => (
+        <Button key={name} size="sm" variant="outline" disabled={isBusy} onPress={() => set(devToConfirm, name)}>
+          {`Merge to ${shortBranch(name)}`}
         </Button>
       ))}
+      {shownDev.length < targets.length ? (
+        <Button size="sm" variant="ghost" onPress={() => set(showsAllDev, true)}>Other dev branches</Button>
+      ) : null}
       {repo.checkout === 'not-cloned' ? null : (
         <Button size="sm" variant="outline" icon="terminal" disabled={isBusy}
           onPress={() => act(() => plugin.request('repo.openTerminal', { repo: repo.name }), false)}>Terminal</Button>
@@ -442,15 +449,17 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
 }
 
 function ConfirmDev({ repo, ticketKey }: { repo: RepoView; ticketKey: string }) {
-  const dev = read(devToConfirm)
-  const branch = repo.currentBranch
-  if (dev === null || branch === null) return null
+  const chosen = read(devToConfirm)
+  const dev = repo.devMerge?.targets.find(({ name }) => name === chosen)
+  if (!repo.devMerge || !dev) return null
+  const { branch } = repo.devMerge
   return (
-    <Callout tone="warning" title={`Push to ${shortBranch(dev)}?`}>
+    <Callout tone="warning" title={`Push to ${shortBranch(dev.name)}?`}>
       <Stack gap="sm">
-        <Text size="xs">{`Merges ${shortBranch(branch)}, as GitLab has it, into ${dev} and pushes that. Your files stay as they are.`}</Text>
+        <Text size="xs">{`Merges ${shortBranch(branch)}, as GitLab has it, into ${dev.name} and pushes that. Your files stay as they are.`}</Text>
+        <Text size="xs" muted>Last commit there: <RelativeTime at={dev.lastCommitAt} /></Text>
         <Row gap="sm">
-          <Button size="sm" variant="solid" tone="accent" onPress={() => mergeToDev(ticketKey, repo.name, branch, dev)}>Merge and push</Button>
+          <Button size="sm" variant="solid" tone="accent" onPress={() => mergeToDev(ticketKey, repo.name, branch, dev.name)}>Merge and push</Button>
           <Button size="sm" variant="ghost" onPress={() => set(devToConfirm, null)}>Cancel</Button>
         </Row>
       </Stack>
