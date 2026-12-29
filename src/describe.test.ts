@@ -45,7 +45,7 @@ test('colours a fact by what it asks of the person', () => {
   assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: { kind: 'counts', ahead: 0, behind: 11 }, mrs: [bad] }, NOW),
     { 'pull 11': 'warning', '!12': undefined, 'CI failed': 'danger', conflict: 'danger', '1 open comment': 'warning', approved: 'success' })
   assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [mr] }, NOW), { '!12': undefined, 'CI passed': 'success' })
-  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'running' }] }, NOW), { '!12': undefined, 'CI running': 'accent' })
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'running' }] }, NOW), { '!12': undefined, 'CI running': 'neutral' })
   assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'manual', conflict: 'unknown' }] }, NOW),
     { '!12': undefined, 'CI manual': undefined, 'conflict ?': undefined })
 })
@@ -57,5 +57,5 @@ test('colours a missing MR only when GitLab was read, and a merged one as done',
 })
 test('colours the stages from waiting on the person to done', () => {
   assert.deepEqual([stageTone('code'), stageTone('ci'), stageTone('open'), stageTone('merged'), stageTone(null)],
-    ['warning', 'accent', 'accent', 'success', 'neutral'])
+    ['warning', 'neutral', 'neutral', 'success', 'neutral'])
 })

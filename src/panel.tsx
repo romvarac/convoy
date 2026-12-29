@@ -118,8 +118,11 @@ async function act(action: () => Promise<unknown>, isChange: boolean): Promise<v
 }
 
 const changeOptions = { timeoutMs: FETCH_TIMEOUT_MS }
-const switchTo = (key: string, repo: string, branch: string) =>
-  act(() => plugin.request('repo.switch', { key, repo, branch }, changeOptions), true)
+/** Opens the repo first, as a refusal is shown inside it. */
+const switchTo = (key: string, repo: string, branch: string) => {
+  if (read(openRepo) !== repo) showRepo(repo)
+  return act(() => plugin.request('repo.switch', { key, repo, branch }, changeOptions), true)
+}
 const pull = (key: string, repo: string, branch: string) =>
   act(() => plugin.request('repo.pull', { key, repo, branch }, changeOptions), true)
 
@@ -381,20 +384,26 @@ function Changes({ value, isNamed }: { value: BranchChanges; isNamed: boolean })
   )
 }
 
+const isElsewhere = (repo: RepoView) => repo.checkout === 'other-branch' && repo.stage !== 'merged'
+
+function SwitchButtons({ repo, ticketKey }: { repo: RepoView; ticketKey: string }) {
+  if (repo.stage === 'merged') return null
+  const names = repo.branches.flatMap(({ name }) => name ?? [])
+  return names.filter((name) => name !== repo.currentBranch).map((name) => (
+    <Button key={name} size="sm" variant="solid" tone="accent" disabled={read(isActing)} onPress={() => switchTo(ticketKey, repo.name, name)}>
+      {names.length > 1 ? `Switch to ${shortBranch(name)}` : 'Switch to ticket branch'}
+    </Button>
+  ))
+}
+
 function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string }) {
   const isBusy = read(isActing)
-  const names = repo.branches.flatMap(({ name }) => name ?? [])
-  const elsewhere = repo.stage === 'merged' ? [] : names.filter((name) => name !== repo.currentBranch)
   const current = repo.branches.find(({ name }) => name !== null && name === repo.currentBranch)
   const sync = current?.sync
   const canPull = sync?.kind === 'fetch-needed' || (sync?.kind === 'counts' && sync.behind > 0 && sync.ahead === 0)
   return (
-    <Row gap="sm">
-      {elsewhere.map((name) => (
-        <Button key={name} size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={() => switchTo(ticketKey, repo.name, name)}>
-          {names.length > 1 ? `Switch to ${shortBranch(name)}` : 'Switch to ticket branch'}
-        </Button>
-      ))}
+    <>
+      {isElsewhere(repo) ? null : <SwitchButtons repo={repo} ticketKey={ticketKey} />}
       {current?.name && canPull ? (
         <Button size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={() => pull(ticketKey, repo.name, current.name ?? '')}>Pull</Button>
       ) : null}
@@ -402,7 +411,7 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
         <Button size="sm" variant="outline" icon="terminal" disabled={isBusy}
           onPress={() => act(() => plugin.request('repo.openTerminal', { repo: repo.name }), false)}>Terminal</Button>
       )}
-    </Row>
+    </>
   )
 }
 
@@ -416,7 +425,7 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
   return (
     <Box paddingY="sm">
       <Stack gap="sm">
-        <Row gap="sm">
+        <Box direction="row" gap="sm" wrap align="center">
           {openMrs.map(({ iid, url }) => (
             <Button key={`repo-mr-${iid}`} size="sm" variant="outline" onPress={() => shell.openExternal(url)}>{`Open !${iid}`}</Button>
           ))}
@@ -425,8 +434,8 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
               {newMrs.length > 1 && name ? `Create MR for ${shortBranch(name)}` : 'Create MR'}
             </Button>
           ))}
-        </Row>
-        <RepoActions repo={repo} ticketKey={ticketKey} />
+          <RepoActions repo={repo} ticketKey={ticketKey} />
+        </Box>
         {error ? <Text size="xs" tone="danger">{error}</Text> : null}
         {isWaiting ? <Spinner label="Reading changes" /> : null}
         {hasBranch ? null : <Text size="xs" muted>No local branch, so there are no changes to show.</Text>}
@@ -438,12 +447,11 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
 
 function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey: string }) {
   const checkout = describeCheckout(repo)
-  const isElsewhere = repo.checkout === 'other-branch' && repo.stage !== 'merged'
-  const hasSeveral = repo.branches.length > 1
+  const isWrong = isElsewhere(repo)
   const isOpen = read(openRepo) === repo.name
   const hasBranch = repo.branches.some((branch) => branch.name !== null)
   return (
-    <Panelled tone={isElsewhere ? 'warning' : isOpen ? 'accent' : undefined}>
+    <Panelled tone={isWrong ? 'warning' : isOpen ? 'accent' : undefined}>
       <Stack gap="xs">
         <Row justify="between">
           <Button size="sm" variant="ghost" icon={isOpen ? 'collapse' : 'expand'} onPress={() => toggleRepo(repo.name, hasBranch)}>
@@ -452,18 +460,23 @@ function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey
           <Badge tone={stageTone(repo.stage)}>{repo.stage ? STAGE_NAMES[repo.stage] : 'Stage ?'}</Badge>
         </Row>
         <Row gap="xs">
-          {checkout ? isElsewhere ? <Badge tone="warning">{checkout}</Badge> : <Text size="xs" muted>{checkout}</Text> : null}
+          {checkout ? isWrong ? <Badge tone="warning">{checkout}</Badge> : <Text size="xs" muted>{checkout}</Text> : null}
           {repo.lastCommitAt === null ? null : (
             <Text size="xs" muted><RelativeTime at={repo.lastCommitAt} format="short" />{repo.lastCommitUncertain ? ' ?' : ''}</Text>
           )}
           {repo.stalled ? <Badge tone="warning">stalled</Badge> : null}
         </Row>
         {repo.branches.map((branch) => (
-          <Stack key={branch.name ?? ''} gap="none">
-            {hasSeveral && branch.name ? <Text size="xs" weight="medium">{shortBranch(branch.name)}</Text> : null}
+          <Stack key={branch.name ?? ''} gap="xs">
+            {branch.name === null ? null : branch.name === repo.currentBranch
+              ? <Row><Badge tone="success">{shortBranch(branch.name)}</Badge></Row>
+              : <Text size="xs" weight="medium">{shortBranch(branch.name)}</Text>}
             <Facts facts={branchFacts(branch, now, repo.stage === null)} />
           </Stack>
         ))}
+        {isWrong ? (
+          <Box direction="row" gap="sm" wrap><SwitchButtons repo={repo} ticketKey={ticketKey} /></Box>
+        ) : null}
         {isOpen ? <RepoDetails repo={repo} hasBranch={hasBranch} ticketKey={ticketKey} /> : null}
       </Stack>
     </Panelled>
@@ -538,7 +551,7 @@ function Ticket({ view }: { view: TicketView }) {
       ) : null}
       {view.waiting.length > 0 ? (
         <Stack gap="sm">
-          <SectionTitle text="Waiting on others" count={view.waiting.length} tone="accent" />
+          <SectionTitle text="Waiting on others" count={view.waiting.length} tone="neutral" />
           {view.waiting.map((wait) => <Wait key={`${wait.url} ${wait.text}`} wait={wait} />)}
         </Stack>
       ) : null}

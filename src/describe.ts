@@ -1,5 +1,6 @@
 // What the panel says about a repo, and in which colour: green is done, amber needs the person, red is
-// broken, blue is under way. The words say it all, so no colour is needed to understand them.
+// broken, and neutral is under way. Not `accent` for that: some themes make it the loudest of all.
+// The words say it all, so no colour is needed to understand them.
 import type { Tone } from 'orca'
 import type { BranchView, MrView, RepoView, Stage } from './protocol'
 
@@ -25,7 +26,7 @@ export const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 
 
 export function stageTone(stage: Stage | null): Tone {
   if (stage === null) return 'neutral'
-  return stage === 'merged' ? 'success' : stage === 'code' ? 'warning' : 'accent'
+  return stage === 'merged' ? 'success' : stage === 'code' ? 'warning' : 'neutral'
 }
 
 function reviewFacts(review: MrView['review']): Fact[] {
@@ -41,7 +42,7 @@ function openMrFacts(mr: MrView, now: number): Fact[] {
   const days = Math.floor((now - mr.createdAt) / DAY_MS)
   return [
     { text: `!${mr.iid}${mr.draft ? ' draft' : ''}` },
-    CI_FACTS[mr.ci] ?? { text: `CI ${mr.ci.replaceAll('_', ' ')}`, tone: 'accent' },
+    CI_FACTS[mr.ci] ?? { text: `CI ${mr.ci.replaceAll('_', ' ')}`, tone: 'neutral' },
     ...CONFLICT_FACTS[mr.conflict],
     ...reviewFacts(mr.review),
     ...(days > 0 ? [{ text: `open ${days}d` }] : [])

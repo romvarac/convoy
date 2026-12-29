@@ -281,14 +281,13 @@ const withSync = (sync: object, over: object = {}) => () => {
 test('switches a repo to the ticket branch, then reads the ticket again', async () => {
   const s = start({ branch: BRANCH })
   const view = await s.view
-  await view.press({ text: 'billing-service', type: 'Button' })
   await view.press({ text: 'Switch to ticket branch' })
   assert.deepEqual(s.acts, [['switch', { key: 'APP-179', repo: 'billing-service', branch: BRANCH }]])
   assert.deepEqual(s.asked, ['APP-179', 'APP-179'])
   await view.unmount()
 })
 test('offers no switch for a repo that is on its branch', async () => {
-  const view = await start({ branch: BRANCH }).view
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('web-app')] }) }).view
   await view.press({ text: 'web-app', type: 'Button' })
   assert.equal(view.find({ text: /^Switch/ }), null)
   assert.equal(view.find({ text: 'Pull' }), null)
@@ -313,7 +312,6 @@ test('offers no pull with commits of its own or on another branch', async () => 
 test('says why an action was refused, next to the repo', async () => {
   const s = start({ branch: BRANCH, actError: 'uncommitted files' })
   const view = await s.view
-  await view.press({ text: 'billing-service', type: 'Button' })
   await view.press({ text: 'Switch to ticket branch' })
   assert.ok(view.find({ text: 'uncommitted files' }))
   assert.deepEqual(s.asked, ['APP-179'])
@@ -366,5 +364,33 @@ test('colours what needs the person, what is broken, and added and removed lines
   assert.equal(toneOf('+88', 'Text'), 'success')
   assert.equal(toneOf('−14', 'Text'), 'danger')
   assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('names the branch of every repo, and marks the one that is checked out', async () => {
+  const other = { ...sampleRepo('two'), branches: [{ ...sampleRepo('two').branches[0] }, { ...sampleRepo('two').branches[0], name: 'feature/APP-179-dev' }] }
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [...SAMPLE.repos, other] }) }).view
+  const named = (text: string, type: string) => view.findAll({ text, type }).map((found) => found.props.tone)
+  assert.deepEqual(named('APP-179-x', 'Badge'), ['success', 'success'])
+  // On another branch in billing-service, and beside the checked-out one in the third repo.
+  assert.equal(named('APP-179-x', 'Text').length, 1)
+  assert.equal(named('APP-179-dev', 'Text').length, 1)
+  await view.unmount()
+})
+test('shows one switch button for a repo on another branch, open or closed', async () => {
+  const view = await start({ branch: BRANCH }).view
+  assert.equal(view.findAll({ text: 'Switch to ticket branch' }).length, 1)
+  await view.press({ text: 'billing-service', type: 'Button' })
+  assert.equal(view.findAll({ text: 'Switch to ticket branch' }).length, 1)
+  await view.unmount()
+})
+test('offers the other ticket branch of an open repo that is on one of them', async () => {
+  const [first] = sampleRepo('two').branches
+  const two = sampleRepo('two', { branches: [first, { ...first, name: 'feature/APP-179-dev', mrs: [] }] })
+  const s = start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [two] }) })
+  const view = await s.view
+  assert.equal(view.find({ text: /^Switch/ }), null)
+  await view.press({ text: 'two', type: 'Button' })
+  await view.press({ text: 'Switch to APP-179-dev' })
+  assert.deepEqual(s.acts, [['switch', { key: 'APP-179', repo: 'two', branch: 'feature/APP-179-dev' }]])
   await view.unmount()
 })

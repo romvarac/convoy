@@ -20,10 +20,10 @@ These do not run the repo's git hooks. Your notes are kept in `~/.local/share/co
 
 ## Add it to Orca
 
-Current version: [v0.1.8](https://github.com/romvarac/convoy/releases/tag/v0.1.8)
+Current version: [v0.1.9](https://github.com/romvarac/convoy/releases/tag/v0.1.9)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.8
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.9
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
