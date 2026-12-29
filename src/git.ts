@@ -35,9 +35,12 @@ type Ref = { name: string; sha: string; at: number }
  * theirs, but a repo folder copied from someone else brings its own.
  */
 async function readStatus(path: string): Promise<string> {
-  const settings = await run('git', ['config', '--includes', '--show-scope', '--name-only', '--list'], path)
-  const filter = settings.split('\n').find((line) => /^(local|worktree)\s+filter\..*\.(clean|process)$/i.test(line))
-  if (filter) throw new Error(`not read, as its own git settings run a program (${filter.split(/\s+/)[1]})`)
+  const out = await run('git', ['config', '--includes', '--show-scope', '--name-only', '--null', '--list'], path)
+  const fields = out.split('\0')
+  // Scope and name alternate. Plain comparisons, as a filter's name can hold almost any character.
+  const filter = fields.find((name, index) => index % 2 === 1 && ['local', 'worktree'].includes(fields[index - 1])
+    && name.startsWith('filter.') && (name.endsWith('.clean') || name.endsWith('.process')))
+  if (filter) throw new Error(`not read, as its own git settings run a program (${JSON.stringify(filter)})`)
   // Looking inside submodules would apply their settings, which were not checked.
   return run('git', ['status', '--porcelain', '--ignore-submodules=dirty'], path)
 }

@@ -130,14 +130,16 @@ test('does not run the signature program a repo names in its settings', async ()
   await readRepo(path, 'APP-179', OPTIONS)
   assert.equal(existsSync(ran), false)
 })
-for (const setting of ['filter.x.clean', 'filter.x.process']) {
-  test(`refuses a repo whose own settings have ${setting}, without running it`, async () => {
+// A name may hold characters that a pattern's `.` does not match.
+for (const name of ['x', 'x\u2028y', 'x\ry']) for (const kind of ['clean', 'process']) {
+  const setting = `filter.${name}.${kind}`
+  test(`refuses a repo whose own settings have ${JSON.stringify(setting)}, without running it`, async () => {
     const { root, path } = clone()
     const { ran, script } = trap(root)
     writeFileSync(join(path, 'a.txt'), 'one')
     git(path, ['add', 'a.txt'])
     commit(path, 'add a file')
-    writeFileSync(join(path, '.git', 'info', 'attributes'), '* filter=x\n')
+    writeFileSync(join(path, '.git', 'info', 'attributes'), `* filter=${name}\n`)
     writeFileSync(join(path, 'a.txt'), 'two')
     // Through an include, which a plain look at .git/config would miss.
     writeFileSync(join(root, 'extra'), '')
