@@ -413,7 +413,7 @@ test('gets the latest for a checked-out branch, says what it did, and reads the 
   await view.unmount()
 })
 const DEV = 'feature/APP-179-dev'
-const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: 'master', checkout: 'other-branch', devMerge: { branch: BRANCH, missing: 3, pipeline: { status: 'failed', url: 'https://gitlab.example.com/p/1' }, targets: [{ name: DEV, lastCommitAt: NOW - 2 * 3_600_000 }, { name: 'feature/OPS-3-dev', lastCommitAt: 0 }] } })] })
+const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: 'master', checkout: 'other-branch', devMerge: { branch: BRANCH, missing: 3, pipeline: { status: 'failed', mrUrl: 'https://gitlab.example.com/g/x/-/merge_requests/9' }, targets: [{ name: DEV, lastCommitAt: NOW - 2 * 3_600_000 }, { name: 'feature/OPS-3-dev', lastCommitAt: 0 }] } })] })
 test('merges to dev only after a second press', async () => {
   const s = start({ branch: BRANCH, ticket: withDev })
   const view = await s.view
@@ -469,7 +469,7 @@ test('offers the dev branch in use first, and the others after one more press', 
 })
 test('has no button for other dev branches when there is only one', async () => {
   const [web] = withDev().repos
-  const one = { ...web, devMerge: { branch: BRANCH, missing: 3, pipeline: { status: 'failed', url: 'https://gitlab.example.com/p/1' }, targets: [{ name: DEV, lastCommitAt: NOW }] } }
+  const one = { ...web, devMerge: { branch: BRANCH, missing: 3, pipeline: { status: 'failed', mrUrl: 'https://gitlab.example.com/g/x/-/merge_requests/9' }, targets: [{ name: DEV, lastCommitAt: NOW }] } }
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [one] }) }).view
   await view.press({ text: 'web-app', type: 'Button' })
   assert.ok(view.find({ text: 'Merge to APP-179-dev' }))
@@ -572,13 +572,13 @@ test('shows which repo is being updated, and lets no other action start', async 
   assert.equal(s.acts.length, 2)
   await view.unmount()
 })
-test('shows how the dev pipeline went, and opens it', async () => {
+test('shows how the dev pipeline went, and opens the MR of the dev branch', async () => {
   const s = start({ branch: BRANCH, ticket: withDev })
   const view = await s.view
   assert.equal(view.find({ text: 'dev CI failed', type: 'Text' })?.props.tone, 'danger')
   await view.press({ text: 'web-app', type: 'Button' })
-  await view.press({ text: 'Open dev CI' })
-  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/p/1' }])
+  await view.press({ text: 'Open MR dev' })
+  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/g/x/-/merge_requests/9' }])
   await view.unmount()
 })
 const withPushes = () => {
@@ -798,5 +798,11 @@ test('looks for the new pipeline for a while after a push', async () => {
   await view.press({ label: 'OPS-33 · sales reports' })
   await halfMinute(view)
   assert.equal(s.asked.length, 4)
+  await view.unmount()
+})
+test('says that a repo is ready to merge, and since when its MR waits for review', async () => {
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, stage: 'open' as const, repos: [sampleRepo('one', { stage: 'open' })] }) }).view
+  assert.equal(view.findAll({ text: 'To merge' }).length, 2)
+  assert.ok(view.find({ text: 'waiting for review , MR opened 2d ago' }))
   await view.unmount()
 })

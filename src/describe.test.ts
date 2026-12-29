@@ -87,7 +87,7 @@ test('picks the most urgent colour of several facts', () => {
 test('tells whether CI is running for the ticket, on an MR or on dev', () => {
   const [branch] = sampleRepo('x').branches
   const withCi = (ci: string, over = {}) => [sampleRepo('x', { branches: [{ ...branch, mrs: [{ ...branch.mrs[0], ci }] }], ...over })]
-  const onDev = (status: string) => [sampleRepo('x', { devMerge: { branch: 'b', targets: [], missing: 0, pipeline: { status, url: null } } })]
+  const onDev = (status: string) => [sampleRepo('x', { devMerge: { branch: 'b', targets: [], missing: 0, pipeline: { status, mrUrl: null } } })]
   assert.deepEqual(['running', 'pending', 'created', 'success', 'failed', 'manual', 'none', 'unknown'].map((ci) => isCiRunning(withCi(ci))),
     [true, true, true, false, false, false, false, false])
   assert.deepEqual([isCiRunning(onDev('running')), isCiRunning(onDev('manual'))], [true, false])

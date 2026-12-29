@@ -3,7 +3,7 @@ import { Box, Callout, Heading, Row, Stack, Text, type OrcaNode, type Tone } fro
 import type { Fact } from './describe'
 import type { Stage } from './protocol'
 
-export const STAGE_NAMES: Record<Stage, string> = { code: 'Code', ci: 'CI', open: 'MR open', merged: 'Merged' }
+export const STAGE_NAMES: Record<Stage, string> = { code: 'Code', ci: 'CI', open: 'To merge', merged: 'Merged' }
 
 /** Orca's own badge shows its colour only as a small dot. */
 export function Chip({ tone, children }: { tone: Tone; children: OrcaNode }) {

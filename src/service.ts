@@ -6,7 +6,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { openEditor, ToolError } from './exec'
 import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo } from './git'
 import { ConflictError, getLatest, mergeToDev, pullBranch, pushBranch, switchBranch } from './git-merge'
-import { readMrs, readPipeline, type Get } from './gitlab'
+import { readDev, readMrs, type Get } from './gitlab'
 import type { Config } from './config'
 import { isJiraAddress, readJiraTickets, type JiraTicket, type SearchJira } from './jira'
 import type { TicketKeys } from './keys'
@@ -123,7 +123,7 @@ export async function getTicket({ loadConfig, records, getFrom, now }: Deps, tex
   const [result, pipelines] = await Promise.all([
     readMrs(key, localBranches, { get, keys, host, releaseBranch }),
     Promise.all(repos.filter(({ branches, devBranches }) => branches.length > 0 && devBranches.length > 0)
-      .map(async ({ project, devBranches: [dev] }) => [project, await readPipeline(get, host, project, dev.name)] as const))
+      .map(async ({ project, devBranches: [dev] }) => [project, await readDev(get, host, project, dev.name)] as const))
   ])
   return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, releaseBranch, now: now(), repos, ...result, devPipelines: Object.fromEntries(pipelines), merges, record, problems: problem ? [...problems, problem] : problems })
 }

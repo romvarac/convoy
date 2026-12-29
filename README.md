@@ -37,10 +37,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.8.0](https://github.com/romvarac/convoy/releases/tag/v0.8.0)
+Current version: [v0.8.1](https://github.com/romvarac/convoy/releases/tag/v0.8.1)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.1
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -61,8 +61,8 @@ Then fill in Settings → Plugins → Convoy:
 
 ## How it decides
 
-- **Stage** is that of the least advanced repo: Code (no MR, or only a draft), CI, MR open, Merged.
-  "MR open" says nothing about review or testing.
+- **Stage** is that of the least advanced repo: Code (no MR, or only a draft), CI, To merge, Merged.
+  "To merge" says nothing about review or testing.
 - **Manual CI** does not hold a repo back. Failed, cancelled or skipped CI needs you.
 - **Pull and push counts** are from your last fetch. "Fetch needed" means GitLab has a commit your clone
   does not; press **Fetch**.
@@ -74,6 +74,7 @@ Then fill in Settings → Plugins → Convoy:
 - **"3 commits not in …dev"** compares your local branch with the most recently used dev branch, as of your last
   fetch. Merging the release branch in counts as one commit.
 - **"dev CI passed"** is about the newest commit on that dev branch, whoever pushed it.
+  **Open MR dev** opens the merge request of the dev branch itself, if it has an open one.
 - **Finished tickets** are left out of the list when `acli` is installed and the ticket page address is that of
   Jira Cloud (`https://….atlassian.net/browse/`). Finished is any status Jira counts as done. Convoy only reads Jira.
 - **The ticket list** names a ticket after the words that follow the key in most of its branch names, and has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.

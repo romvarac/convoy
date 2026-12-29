@@ -126,18 +126,22 @@ async function readDetails(get: Get, mr: ListedMr, isLocal: boolean): Promise<Mr
   }
 }
 
-/** Of the newest commit on `branch`, so never of an older one while a new pipeline is being made. */
-export async function readPipeline(get: Get, host: string, project: string, branch: string): Promise<Pipeline> {
-  try {
-    const commit = asObject(await get(`projects/${encodeURIComponent(project)}/repository/commits/${encodeURIComponent(branch)}`))
-    if (commit.last_pipeline === null) return { status: 'none', url: null }
-    const pipeline = asObject(commit.last_pipeline)
-    const url = asText(pipeline.web_url)
-    if (!url.startsWith(`https://${host}/`)) throw unexpected()
-    return { status: asText(pipeline.status), url }
-  } catch {
-    return { status: 'unknown', url: null }
-  }
+/** The pipeline of the newest commit on `branch`, so never of an older one while a new pipeline is being made. */
+export async function readDev(get: Get, host: string, project: string, branch: string): Promise<Pipeline> {
+  const path = `projects/${encodeURIComponent(project)}`
+  const name = encodeURIComponent(branch)
+  const [status, mrUrl] = await Promise.all([
+    get(`${path}/repository/commits/${name}`).then((answer) => {
+      const { last_pipeline: pipeline } = asObject(answer)
+      return pipeline === null ? 'none' : asText(asObject(pipeline).status)
+    }).catch(() => 'unknown'),
+    get(`${path}/merge_requests?state=opened&source_branch=${name}&per_page=1`).then((answer) => {
+      const [mr] = asList(answer)
+      const url = mr === undefined ? null : asText(asObject(mr).web_url)
+      return url?.startsWith(`https://${host}/`) ? url : null
+    }).catch(() => null)
+  ])
+  return { status, mrUrl }
 }
 
 export type MrResult = { mrs: Mr[]; searchFailure: string | null; projectFailures: Record<string, string> }

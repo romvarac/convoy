@@ -297,7 +297,7 @@ test('says how far a branch is behind the release branch, unless it is merged or
   assert.equal(behind({}, [mr('a', { state: 'merged', mergedAt: NOW })]), null)
 })
 test('gives the pipeline of the dev branch to the repo of that project', () => {
-  const pipeline = { status: 'running', url: 'https://gitlab.example.com/p/1' }
+  const pipeline = { status: 'running', mrUrl: 'https://gitlab.example.com/p/1' }
   const t = build({ repos: ['a', 'b'].map((name) => repo(name, { devBranches: [{ name: 'shop-dev', lastCommitAt: NOW }] })), devPipelines: { 'g/b': pipeline } })
   assert.deepEqual(t.repos.map(({ devMerge }) => devMerge?.pipeline), [null, pipeline])
 })

@@ -71,7 +71,7 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
   const current = repo.branches.find(({ name }) => name !== null && name === repo.currentBranch)
   const sync = current?.sync
   const targets = repo.devMerge?.targets ?? []
-  const pipelineUrl = repo.devMerge?.pipeline?.url
+  const devMrUrl = repo.devMerge?.pipeline?.mrUrl
   const pushes = pushesOf(repo)
   const pushable = pushes.filter(({ canPush }) => canPush)
   const shownDev = read(showsAllDev) ? targets : targets.slice(0, 1)
@@ -100,7 +100,7 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
       {shownDev.length < targets.length ? (
         <Button size="sm" variant="ghost" onPress={() => set(showsAllDev, true)}>Other dev branches</Button>
       ) : null}
-      {pipelineUrl ? <Button size="sm" variant="ghost" onPress={() => shell.openExternal(pipelineUrl)}>Open dev CI</Button> : null}
+      {devMrUrl ? <Button size="sm" variant="ghost" onPress={() => shell.openExternal(devMrUrl)}>Open MR dev</Button> : null}
       {repo.checkout === 'not-cloned' ? null : (
         <Button size="sm" variant="outline" icon="terminal" disabled={isBusy}
           onPress={() => act(() => plugin.request('repo.openTerminal', { repo: repo.name }), false)}>Terminal</Button>

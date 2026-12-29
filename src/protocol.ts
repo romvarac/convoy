@@ -39,8 +39,11 @@ export type BranchView = {
 /** A branch on GitLab, as of the last fetch, that tickets are merged into for testing. */
 export type DevBranch = { name: string; lastCommitAt: number }
 
-/** Of the newest commit on a branch. `status` is GitLab's, or `none` or `unknown` as for a merge request. */
-export type Pipeline = { status: string; url: string | null }
+/**
+ * Of the newest commit on a dev branch. `status` is GitLab's, or `none` or `unknown` as for a merge request.
+ * `mrUrl`: the open merge request of the dev branch itself, null when there is none or it was not read.
+ */
+export type Pipeline = { status: string; mrUrl: string | null }
 
 /** `missing`: how many commits of `branch` the first target lacks. `pipeline` is that target's. */
 export type DevMerge = { branch: string; targets: DevBranch[]; missing: number; pipeline: Pipeline | null }

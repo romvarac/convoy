@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { readMrs as readMrsWith, readPipeline, retryUnreached, type Get } from './gitlab'
+import { readMrs as readMrsWith, readDev, retryUnreached, type Get } from './gitlab'
 import { ticketKeys } from './keys'
 
 const readMrs = (key: string, local: { project: string; branch: string }[], get: Get) =>
@@ -148,17 +148,20 @@ test('does not repeat a question GitLab refused', async () => {
   await assert.rejects(get('x'), /^Error: 403 Forbidden$/)
   assert.equal(calls.length, 1)
 })
-test('reads the pipeline of the newest commit on a branch', async () => {
+test("reads a dev branch's newest pipeline and its own open MR", async () => {
   const asked: string[] = []
-  const read = (answer: unknown) => readPipeline(async (path) => {
+  const read = (commit: unknown, mrs: unknown) => readDev(async (path) => {
     asked.push(path)
+    const answer = path.includes('/merge_requests?') ? mrs : commit
     if (answer instanceof Error) throw answer
     return answer
   }, 'gitlab.example.com', 'g/svc', 'feature/x-dev')
-  const url = 'https://gitlab.example.com/g/svc/-/pipelines/5'
-  assert.deepEqual(await read({ last_pipeline: { status: 'manual', web_url: url } }), { status: 'manual', url })
-  assert.deepEqual(asked, ['projects/g%2Fsvc/repository/commits/feature%2Fx-dev'])
-  assert.deepEqual(await read({ last_pipeline: null }), { status: 'none', url: null })
-  assert.deepEqual(await read(new Error('404')), { status: 'unknown', url: null })
-  assert.deepEqual(await read({ last_pipeline: { status: 'success', web_url: 'https://elsewhere.example.com/5' } }), { status: 'unknown', url: null })
+  const mrUrl = 'https://gitlab.example.com/g/svc/-/merge_requests/7'
+  const failed = { last_pipeline: { status: 'failed' } }
+  assert.deepEqual(await read(failed, [raw()]), { status: 'failed', mrUrl })
+  assert.deepEqual(asked, ['projects/g%2Fsvc/repository/commits/feature%2Fx-dev', 'projects/g%2Fsvc/merge_requests?state=opened&source_branch=feature%2Fx-dev&per_page=1'])
+  assert.deepEqual(await read({ last_pipeline: null }, []), { status: 'none', mrUrl: null })
+  assert.deepEqual(await read(new Error('404'), [raw()]), { status: 'unknown', mrUrl })
+  assert.deepEqual(await read(failed, new Error('500')), { status: 'failed', mrUrl: null })
+  assert.deepEqual(await read(failed, [raw({ web_url: 'https://elsewhere.example.com/7' })]), { status: 'failed', mrUrl: null })
 })
