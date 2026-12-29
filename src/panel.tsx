@@ -1,9 +1,9 @@
 import {
-  atom, Badge, Box, Button, Callout, Checkbox, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, Input, List,
+  atom, Badge, Box, Button, Callout, Checkbox, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, List,
   ListItem, on, plugin, Progress, read, RelativeTime, Row, set, settings, shell, Spinner, Stack, Text, Textarea, type OrcaNode,
   type PanelContext, type Tone
 } from 'orca'
-import { branchFacts, describeCheckout, devFact, shortBranch, stageTone, type Fact } from './describe'
+import { branchFacts, describeCheckout, describePush, devFact, shortBranch, stageTone, type Fact } from './describe'
 import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
 import { isDevBranch } from './rules'
@@ -38,9 +38,6 @@ const isActing = atom(false)
 const failure = atom<string | null>(null)
 /** Settings to fill in before anything can be read. */
 const missing = atom<SettingProblem[]>([])
-const newNote = atom('')
-const question = atom('')
-const answer = atom('')
 /** Null until edited, so the saved order shows. */
 const orderDraft = atom<string | null>(null)
 
@@ -153,9 +150,6 @@ function open(key: string | null): Promise<void> {
   set(ticket, null)
   set(fetchProblems, [])
   showRepo(null)
-  set(newNote, '')
-  set(question, '')
-  set(answer, '')
   set(orderDraft, null)
   return load()
 }
@@ -225,27 +219,6 @@ async function saveRecord(change: Partial<TicketRecord>): Promise<boolean> {
   }
   await load()
   return true
-}
-
-/** The person's local date; toISOString would give the wrong day for part of it. */
-function today(): string {
-  const now = new Date()
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
-
-async function addNote(view: TicketView): Promise<void> {
-  const text = read(newNote).trim()
-  if (text && (await saveRecord({ notes: [...view.record.notes, text] }))) set(newNote, '')
-}
-
-async function addDecision(view: TicketView): Promise<void> {
-  const decision = { date: today(), question: read(question).trim(), answer: read(answer).trim() }
-  if (!decision.question || !decision.answer) return
-  if (await saveRecord({ decisions: [...view.record.decisions, decision] })) {
-    set(question, '')
-    set(answer, '')
-  }
 }
 
 async function saveOrder(): Promise<void> {
@@ -434,12 +407,9 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
   const sync = current?.sync
   const targets = repo.devMerge?.targets ?? []
   // A merged branch may be gone from GitLab, and pushing would bring it back.
-  const pushable = repo.stage === 'merged' ? [] : repo.branches.flatMap(({ name, sync }) => {
-    if (name === null || isDevBranch(name)) return []
-    if (sync?.kind === 'not-pushed') return [{ name, text: 'Push' }]
-    if (sync?.kind !== 'counts' || sync.ahead === 0 || sync.behind > 0) return []
-    return [{ name, text: `Push ${sync.ahead} commit${sync.ahead === 1 ? '' : 's'}` }]
-  })
+  const pushes = repo.stage === 'merged' ? [] : repo.branches.flatMap(({ name, sync }) =>
+    name === null || sync === null || isDevBranch(name) ? [] : [{ name, ...describePush(sync) }])
+  const pushable = pushes.filter(({ canPush }) => canPush)
   const shownDev = read(showsAllDev) ? targets : targets.slice(0, 1)
   const canPull = sync?.kind === 'fetch-needed' || (sync?.kind === 'counts' && sync.behind > 0 && sync.ahead === 0)
   return (
@@ -457,6 +427,7 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
           {pushable.length > 1 ? `${text}: ${shortBranch(name)}` : text}
         </Button>
       ))}
+      {pushable.length === 0 && pushes.length > 0 ? <Button size="sm" variant="outline" disabled>{pushes[0].text}</Button> : null}
       {shownDev.map(({ name }) => (
         <Button key={name} size="sm" variant="outline" disabled={isBusy} onPress={() => set(devToConfirm, name)}>
           {`Merge to ${shortBranch(name)}`}
@@ -600,7 +571,7 @@ function EditRecord({ view }: { view: TicketView }) {
 }
 
 function Ticket({ view }: { view: TicketView }) {
-  const { counts, lastWork, record, url } = view
+  const { counts, lastWork, url } = view
   const isBusyFetching = read(isFetching)
   const nextTone: Tone = view.needs.length > 0 || view.stage === null ? 'warning' : stageTone(view.stage)
   return (
@@ -654,30 +625,6 @@ function Ticket({ view }: { view: TicketView }) {
           </Button>
         </Row>
         {view.repos.map((repo) => <Repo key={repo.name} repo={repo} now={view.readAt} ticketKey={view.key} />)}
-      </Stack>
-      <Stack gap="sm">
-        <Heading level={3}>Decisions</Heading>
-        {[...record.decisions].reverse().map((item, index) => (
-          <Stack key={String(index)} gap="none">
-            <Row justify="between"><Text weight="medium">{item.question}</Text><Text size="xs" muted>{item.date}</Text></Row>
-            <Text muted>{item.answer}</Text>
-          </Stack>
-        ))}
-        <Input label="Question" labelHidden placeholder="What was decided?" value={read(question)} onChange={(value) => set(question, value)} />
-        <Input label="Answer" labelHidden placeholder="Answer, then press Return" value={read(answer)}
-          onChange={(value) => set(answer, value)} onSubmit={() => addDecision(view)} />
-      </Stack>
-      <Stack gap="sm">
-        <Heading level={3}>Notes</Heading>
-        {record.notes.map((note, index) => (
-          <Row key={String(index)} justify="between">
-            <Text>{note}</Text>
-            <IconButton icon="close" size="xs" variant="ghost" label={`Delete note: ${note}`}
-              onPress={() => saveRecord({ notes: record.notes.filter((_, i) => i !== index) })} />
-          </Row>
-        ))}
-        <Input label="New note" labelHidden placeholder="Add a note, then press Return" value={read(newNote)}
-          onChange={(value) => set(newNote, value)} onSubmit={() => addNote(view)} />
       </Stack>
       <EditRecord view={view} />
       <Text size="xs" muted>Read <RelativeTime at={view.readAt} />. Pull and push counts are from your last fetch.</Text>

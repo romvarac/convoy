@@ -82,22 +82,10 @@ test('opens the MR page of an item that needs the person', async () => {
   assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/new-mr' }])
   await view.unmount()
 })
-test('adds a note', async () => {
-  const s = start({ branch: 'feature/APP-179-x' })
-  const view = await s.view
-  await view.type({ label: 'New note' }, 'Ask about tax', { submit: true })
-  assert.deepEqual(s.saved, [{ ...EMPTY_RECORD, notes: ['Ask about tax'] }])
-  assert.ok(view.find({ text: 'Ask about tax' }))
-  await view.unmount()
-})
-test('records a decision with its date', async () => {
-  const s = start({ branch: 'feature/APP-179-x' })
-  const view = await s.view
-  await view.type({ label: 'Question' }, 'Release together?')
-  await view.type({ label: 'Answer' }, 'Yes', { submit: true })
-  const [decision] = s.saved[0].decisions
-  assert.deepEqual([decision.question, decision.answer], ['Release together?', 'Yes'])
-  assert.match(decision.date, /^\d{4}-\d{2}-\d{2}$/)
+test('has no boxes for notes and decisions', async () => {
+  const view = await start({ branch: 'feature/APP-179-x' }).view
+  assert.equal(view.find({ text: /^(Notes|Decisions)$/ }), null)
+  assert.equal(view.find({ type: 'Input' }), null)
   await view.unmount()
 })
 test('sets the merge order, one repo per line', async () => {
@@ -486,14 +474,22 @@ test('pushes a branch that has commits GitLab lacks, or is new there', async () 
     await view.unmount()
   }
 })
-test('offers no push when there is nothing to push, GitLab has more, or the work is merged', async () => {
-  const pushable = { kind: 'counts', ahead: 2, behind: 0 } as const
-  for (const ticket of [withSync({ kind: 'counts', ahead: 0, behind: 0 }), withSync({ kind: 'counts', ahead: 2, behind: 1 }), withSync({ kind: 'fetch-needed' }), withSync(pushable, { stage: 'merged' })]) {
-    const view = await start({ branch: BRANCH, ticket }).view
+test('says why there is nothing to press when a branch cannot be pushed', async () => {
+  const cases = [[{ kind: 'counts', ahead: 0, behind: 0 }, 'Nothing to push'], [{ kind: 'counts', ahead: 0, behind: 3 }, 'Nothing to push'],
+    [{ kind: 'counts', ahead: 2, behind: 1 }, 'Push: GitLab has other commits'], [{ kind: 'fetch-needed' }, 'Push: fetch first']] as const
+  for (const [sync, text] of cases) {
+    const view = await start({ branch: BRANCH, ticket: withSync(sync) }).view
     await view.press({ text: 'web-app', type: 'Button' })
-    assert.equal(view.find({ text: /^Push/, type: 'Button' }), null)
+    assert.equal(view.find({ text, type: 'Button' })?.props.disabled, true)
+    assert.equal(view.findAll({ text: /push/i, type: 'Button' }).length, 1)
     await view.unmount()
   }
+})
+test('has no push button once the work is merged', async () => {
+  const view = await start({ branch: BRANCH, ticket: withSync({ kind: 'counts', ahead: 2, behind: 0 }, { stage: 'merged' }) }).view
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(view.find({ text: /push/i, type: 'Button' }), null)
+  await view.unmount()
 })
 test('shows on the card whether dev has the work', async () => {
   const view = await start({ branch: BRANCH, ticket: withDev }).view

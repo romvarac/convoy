@@ -1,7 +1,7 @@
 # Convoy
 
 An Orca sidebar panel that shows one ticket across all its repos: which branch each repo is on, its
-merge requests and CI, what to do next, and your notes and decisions.
+merge requests and CI, and what to do next.
 
 Convoy changes a repo, or GitLab, only when you press one of these:
 
@@ -18,7 +18,8 @@ Convoy changes a repo, or GitLab, only when you press one of these:
   first. It never creates a dev branch.
 
 A merge with conflicts changes nothing and names the files, for you to merge in the terminal.
-These do not run the repo's git hooks. Your notes are kept in `~/.local/share/convoy/<ticket>.json`.
+These do not run the repo's git hooks. The merge order and ignored repos you set are
+kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Needs
 
@@ -28,10 +29,10 @@ These do not run the repo's git hooks. Your notes are kept in `~/.local/share/co
 
 ## Add it to Orca
 
-Current version: [v0.3.0](https://github.com/romvarac/convoy/releases/tag/v0.3.0)
+Current version: [v0.3.1](https://github.com/romvarac/convoy/releases/tag/v0.3.1)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.3.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.3.1
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files

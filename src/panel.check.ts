@@ -26,7 +26,6 @@ export default defineCheck({
   },
   recorded: {
     settings, results: onBranch('feature/APP-179-x'),
-    requests: { 'ticket.get': () => ({ ...SAMPLE, record: { ...EMPTY_RECORD, mergeOrder: ['web-app'], notes: ['Ask about the tax field'],
-      decisions: [{ date: '2026-12-28', question: 'Release APP-180 with APP-102?', answer: 'Release together' }] } }) }
+    requests: { 'ticket.get': () => ({ ...SAMPLE, record: { ...EMPTY_RECORD, mergeOrder: ['web-app'] } }) }
   }
 })

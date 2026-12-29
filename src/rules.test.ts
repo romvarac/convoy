@@ -25,7 +25,7 @@ function mr(name: string, over: Partial<Mr> = {}): Mr {
 function build(over: Partial<TicketInput>) {
   return buildTicket({
     key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, releaseBranch: 'master', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {},
-    record: { mergeOrder: [], ignoreRepos: [], notes: [], decisions: [] }, problems: [], ...over
+    record: { mergeOrder: [], ignoreRepos: [] }, problems: [], ...over
   })
 }
 const texts = (t: ReturnType<typeof build>) => t.needs.map((n) => `${n.repo}: ${n.text}`)
@@ -40,7 +40,7 @@ test('a repo without an MR keeps the ticket at Code', () => {
 test('ignoring a repo removes it from counts, stage and needs', () => {
   const t = build({
     repos: [repo('a'), repo('b')], mrs: [mr('a')],
-    record: { mergeOrder: [], ignoreRepos: ['b'], notes: [], decisions: [] }
+    record: { mergeOrder: [], ignoreRepos: ['b'] }
   })
   assert.equal(t.stage, 'open')
   assert.equal(t.counts.total, 1)
@@ -129,7 +129,7 @@ test('a merged repo needs nothing even when its remote branch is gone', () => {
   assert.equal(t.next, 'All merged')
 })
 test('next names the first unmerged repo in the merge order', () => {
-  const record = { mergeOrder: ['b', 'c', 'a'], ignoreRepos: [], notes: [], decisions: [] }
+  const record = { mergeOrder: ['b', 'c', 'a'], ignoreRepos: [] }
   const t = build({ repos: ['a', 'b', 'c'].map((n) => repo(n)), record,
     mrs: [mr('a'), mr('b', { state: 'merged' }), mr('c')] })
   assert.equal(t.next, 'Get 2 MRs reviewed and merged, starting with c')
@@ -139,7 +139,7 @@ test('next says when no merge order is set', () => {
   assert.equal(t.next, 'Get 1 MR reviewed and merged; merge order not set')
 })
 test('a merge order naming an unknown repo is reported', () => {
-  const record = { mergeOrder: ['tripp'], ignoreRepos: [], notes: [], decisions: [] }
+  const record = { mergeOrder: ['tripp'], ignoreRepos: [] }
   const t = build({ repos: [repo('a')], mrs: [mr('a')], record })
   assert.deepEqual(t.problems, ['Merge order names "tripp", which is not in this ticket'])
 })
@@ -179,7 +179,7 @@ test('last work is the newest own commit across repos', () => {
   assert.deepEqual(t.lastWork, { repo: 'b', at: NOW - HOUR, subject: 'new' })
 })
 test('says so when every repo is ignored', () => {
-  const record = { mergeOrder: [], ignoreRepos: ['a'], notes: [], decisions: [] }
+  const record = { mergeOrder: [], ignoreRepos: ['a'] }
   assert.equal(build({ repos: [repo('a')], record }).next, 'Every repo is ignored')
 })
 test('says so when nothing matches the ticket', () => {
@@ -218,7 +218,7 @@ test('running CI is listed as waiting', () => {
   assert.deepEqual(waits(t), [['a: CI running', null]])
 })
 test('an ignored repo waits on nobody', () => {
-  const t = build({ repos: [repo('a')], mrs: [mr('a', { ci: 'running' })], record: { mergeOrder: [], ignoreRepos: ['a'], notes: [], decisions: [] } })
+  const t = build({ repos: [repo('a')], mrs: [mr('a', { ci: 'running' })], record: { mergeOrder: [], ignoreRepos: ['a'] } })
   assert.deepEqual(t.waiting, [])
 })
 const branchAt = (name: string, unreleasedAt: number | null) =>

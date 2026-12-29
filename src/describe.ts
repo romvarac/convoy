@@ -2,7 +2,7 @@
 // broken, and neutral is under way. Not `accent` for that: some themes make it the loudest of all.
 // The words say it all, so no colour is needed to understand them.
 import type { Tone } from 'orca'
-import type { BranchView, DevMerge, MrView, RepoView, Stage } from './protocol'
+import type { BranchView, DevMerge, MrView, RepoView, Stage, Sync } from './protocol'
 
 export type Fact = { text: string; tone?: Tone }
 
@@ -76,6 +76,15 @@ export function devFact({ targets: [dev], missing }: DevMerge): Fact {
   const name = shortBranch(dev.name)
   if (missing === 0) return { text: `in ${name}`, tone: 'success' }
   return { text: `${missing} commit${missing === 1 ? '' : 's'} not in ${name}`, tone: 'neutral' }
+}
+
+/** The push button's text, which gives the reason when it cannot be pressed. */
+export function describePush(sync: Sync): { text: string; canPush: boolean } {
+  if (sync.kind === 'not-pushed') return { text: 'Push', canPush: true }
+  if (sync.kind === 'fetch-needed') return { text: 'Push: fetch first', canPush: false }
+  if (sync.ahead === 0) return { text: 'Nothing to push', canPush: false }
+  if (sync.behind > 0) return { text: 'Push: GitLab has other commits', canPush: false }
+  return { text: `Push ${sync.ahead} commit${sync.ahead === 1 ? '' : 's'}`, canPush: true }
 }
 
 export function describeCheckout(repo: RepoView): string | null {

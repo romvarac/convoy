@@ -59,9 +59,9 @@ test('a repo that cannot be read is reported, not hidden', async () => {
 test('refuses a key that is not a ticket', async () => {
   await assert.rejects(() => setup({}).start().then((w) => w.request('ticket.get', { key: '../x' })), /not a ticket key/)
 })
-test('saved notes come back with the ticket', async () => {
+test('a saved record comes back with the ticket', async () => {
   const worker = await setup({ a: 'feature/APP-1' }).start()
-  const record = { mergeOrder: [], ignoreRepos: ['a'], notes: ['hello'], decisions: [] }
+  const record = { mergeOrder: [], ignoreRepos: ['a'] }
   await worker.request('record.save', { key: 'APP-1', record })
   const ticket = await worker.request('ticket.get', { key: 'APP-1' })
   assert.deepEqual(ticket.record, record)
@@ -76,7 +76,7 @@ test('fetches only the repos of the ticket that are not ignored, and names those
   // An address nothing answers, so that each repo it tries is reported.
   for (const name of ['a', 'b', 'c']) execFileSync('git', ['remote', 'set-url', 'origin', join(s.config.root, 'nowhere')], { cwd: join(s.config.root, name) })
   const worker = await s.start()
-  await worker.request('record.save', { key: 'APP-1', record: { mergeOrder: [], ignoreRepos: ['b'], notes: [], decisions: [] } })
+  await worker.request('record.save', { key: 'APP-1', record: { mergeOrder: [], ignoreRepos: ['b'] } })
   const { problems } = await worker.request('ticket.fetch', { key: 'APP-1' })
   assert.deepEqual(problems.map((problem) => problem.split(':')[0]), ['a'])
 })

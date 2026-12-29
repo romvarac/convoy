@@ -72,14 +72,11 @@ export type LinkView = { repo: string; text: string; url: string; linkText: stri
 export type NeedView = LinkView & { isBroken: boolean }
 /** `since`: when the waiting began, if known. */
 export type WaitView = LinkView & { since: number | null }
-export type Decision = { date: string; question: string; answer: string }
 
 /** What the person records about a ticket, kept in one JSON file per ticket. */
 export type TicketRecord = {
   mergeOrder: string[]
   ignoreRepos: string[]
-  notes: string[]
-  decisions: Decision[]
 }
 
 export type TicketView = {

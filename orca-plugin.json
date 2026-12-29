@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "convoy",
   "name": "Convoy",
-  "version": "0.3.0",
-  "description": "One ticket across all its repos: branches, merge requests, CI, what to do next, and your notes.",
+  "version": "0.3.1",
+  "description": "One ticket across all its repos: branches, merge requests, CI, and what to do next.",
   "engines": {
     "orca": ">=1.4.300"
   },

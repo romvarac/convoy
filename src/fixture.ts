@@ -3,7 +3,7 @@ import type { BranchChanges, RepoView, TicketRecord, TicketView } from './protoc
 
 export const NOW = Date.UTC(2026, 11, 29, 4)
 const HOUR = 3_600_000
-export const EMPTY_RECORD: TicketRecord = { mergeOrder: [], ignoreRepos: [], notes: [], decisions: [] }
+export const EMPTY_RECORD: TicketRecord = { mergeOrder: [], ignoreRepos: [] }
 
 export function sampleRepo(name: string, over: Partial<RepoView> = {}): RepoView {
   return {
