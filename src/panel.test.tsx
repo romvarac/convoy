@@ -9,7 +9,7 @@ const LIST = [{ key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'w
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; changesError?: string; actError?: string; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount: number }; changesError?: string; actError?: string; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
@@ -25,7 +25,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
     settings: { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main', ...options.settings },
     results: { 'workspace.readContext': context, 'shell.openExternal': { opened: true } },
     requests: {
-      'tickets.list': () => ({ tickets: LIST, problems: [] }),
+      'tickets.list': () => ({ tickets: LIST, olderCount: 0, problems: [], ...options.list }),
       'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
       'ticket.fetch': ({ key }) => { fetched.push(key); return { problems: options.fetchProblems ?? [] } },
       'repo.changes': ({ repo }) => {
@@ -38,6 +38,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
       'repo.pull': (input) => act('pull', input),
       'repo.getLatest': (input) => { act('getLatest', input); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
       'repo.mergeToDev': (input) => { act('mergeToDev', input); return { message: 'Merged into feature/APP-179-dev and pushed.' } },
+      'repo.push': (input) => { act('push', input); return { message: 'Pushed 2 commits.' } },
       'repo.openFile': (input) => act('openFile', input),
       'repo.openTerminal': (input) => act('openTerminal', input),
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
@@ -411,7 +412,7 @@ test('gets the latest for a checked-out branch, says what it did, and reads the 
   await view.unmount()
 })
 const DEV = 'feature/APP-179-dev'
-const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: 'master', checkout: 'other-branch', devMerge: { branch: BRANCH, targets: [{ name: DEV, lastCommitAt: NOW - 2 * 3_600_000 }, { name: 'feature/OPS-3-dev', lastCommitAt: 0 }] } })] })
+const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: 'master', checkout: 'other-branch', devMerge: { branch: BRANCH, missing: 3, targets: [{ name: DEV, lastCommitAt: NOW - 2 * 3_600_000 }, { name: 'feature/OPS-3-dev', lastCommitAt: 0 }] } })] })
 test('merges to dev only after a second press', async () => {
   const s = start({ branch: BRANCH, ticket: withDev })
   const view = await s.view
@@ -467,10 +468,49 @@ test('offers the dev branch in use first, and the others after one more press', 
 })
 test('has no button for other dev branches when there is only one', async () => {
   const [web] = withDev().repos
-  const one = { ...web, devMerge: { branch: BRANCH, targets: [{ name: DEV, lastCommitAt: NOW }] } }
+  const one = { ...web, devMerge: { branch: BRANCH, missing: 3, targets: [{ name: DEV, lastCommitAt: NOW }] } }
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [one] }) }).view
   await view.press({ text: 'web-app', type: 'Button' })
   assert.ok(view.find({ text: 'Merge to APP-179-dev' }))
   assert.equal(view.find({ text: 'Other dev branches' }), null)
+  await view.unmount()
+})
+test('pushes a branch that has commits GitLab lacks, or is new there', async () => {
+  for (const [sync, text] of [[{ kind: 'counts', ahead: 2, behind: 0 }, 'Push 2 commits'], [{ kind: 'not-pushed' }, 'Push']] as const) {
+    const s = start({ branch: BRANCH, ticket: withSync(sync) })
+    const view = await s.view
+    await view.press({ text: 'web-app', type: 'Button' })
+    await view.press({ text, type: 'Button' })
+    assert.deepEqual(s.acts, [['push', { key: 'APP-179', repo: 'web-app', branch: BRANCH }]])
+    assert.ok(view.find({ text: 'Pushed 2 commits.' }))
+    await view.unmount()
+  }
+})
+test('offers no push when there is nothing to push, GitLab has more, or the work is merged', async () => {
+  const pushable = { kind: 'counts', ahead: 2, behind: 0 } as const
+  for (const ticket of [withSync({ kind: 'counts', ahead: 0, behind: 0 }), withSync({ kind: 'counts', ahead: 2, behind: 1 }), withSync({ kind: 'fetch-needed' }), withSync(pushable, { stage: 'merged' })]) {
+    const view = await start({ branch: BRANCH, ticket }).view
+    await view.press({ text: 'web-app', type: 'Button' })
+    assert.equal(view.find({ text: /^Push/, type: 'Button' }), null)
+    await view.unmount()
+  }
+})
+test('shows on the card whether dev has the work', async () => {
+  const view = await start({ branch: BRANCH, ticket: withDev }).view
+  assert.ok(view.find({ text: '3 commits not in APP-179-dev', type: 'Badge' }))
+  await view.unmount()
+})
+test('says how many older tickets the list leaves out', async () => {
+  const view = await start({ branch: 'master', list: { olderCount: 4 } }).view
+  assert.ok(view.find({ text: '4 older tickets, with no commit in 6 weeks, are not shown.' }))
+  await view.unmount()
+  const none = await start({ branch: 'master' }).view
+  assert.equal(none.find({ text: /older ticket/ }), null)
+  await none.unmount()
+})
+test('tells tickets that are all old from having none', async () => {
+  const view = await start({ branch: 'master', list: { tickets: [], olderCount: 1 } }).view
+  assert.ok(view.find({ label: 'No recent tickets' }) ?? view.find({ text: /No recent tickets/ }))
+  assert.equal(view.find({ text: /No local branch name/ }), null)
   await view.unmount()
 })

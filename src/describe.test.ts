@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { branchFacts, describeCheckout, stageTone } from './describe'
+import { branchFacts, describeCheckout, devFact, stageTone } from './describe'
 import { NOW, sampleRepo } from './fixture'
 
 const describeBranch = (...input: Parameters<typeof branchFacts>) => branchFacts(...input).map(({ text }) => text).join(' · ')
@@ -58,4 +58,10 @@ test('colours a missing MR only when GitLab was read, and a merged one as done',
 test('colours the stages from waiting on the person to done', () => {
   assert.deepEqual([stageTone('code'), stageTone('ci'), stageTone('open'), stageTone('merged'), stageTone(null)],
     ['warning', 'neutral', 'neutral', 'success', 'neutral'])
+})
+test('says whether the dev branch in use has the work', () => {
+  const targets = [{ name: 'feature/OPS-3-dev', lastCommitAt: NOW }, { name: 'old-dev', lastCommitAt: 0 }]
+  assert.deepEqual(devFact({ branch: 'b', targets, missing: 0 }), { text: 'in OPS-3-dev', tone: 'success' })
+  assert.deepEqual(devFact({ branch: 'b', targets, missing: 1 }), { text: '1 commit not in OPS-3-dev', tone: 'neutral' })
+  assert.deepEqual(devFact({ branch: 'b', targets, missing: 3 }), { text: '3 commits not in OPS-3-dev', tone: 'neutral' })
 })

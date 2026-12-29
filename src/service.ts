@@ -1,12 +1,13 @@
 /// <reference types="node" />
 import { realpath } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
+import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
+import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, pushBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 import { readMrs, type Get } from './gitlab'
 import type { Config } from './config'
 import type { TicketKeys } from './keys'
-import type { TicketListItem, TicketView } from './protocol'
+import { LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
 import { loadRecord, saveRecord } from './record'
 import { buildTicket, isDevBranch, STALLED_AFTER_MS } from './rules'
 
@@ -42,7 +43,9 @@ async function readAll<T>(root: string, read: (path: string) => Promise<T>) {
   return { found: answers.flat(), problems }
 }
 
-async function listTickets({ loadConfig, now }: Deps): Promise<{ tickets: TicketListItem[]; problems: string[] }> {
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+
+async function listTickets({ loadConfig, now }: Deps): Promise<PluginRequests['tickets.list']['output']> {
   const { root, keys } = await loadConfig()
   const { found, problems } = await readAll(root, (path) => readBranchKeys(path, keys))
   const tickets = new Map<string, TicketListItem>()
@@ -60,7 +63,8 @@ async function listTickets({ loadConfig, now }: Deps): Promise<{ tickets: Ticket
       })
     }
   }
-  return { tickets: [...tickets.values()].sort((a, b) => b.lastCommitAt - a.lastCommitAt), problems }
+  const recent = [...tickets.values()].filter((ticket) => now() - ticket.lastCommitAt <= LISTED_WEEKS * WEEK_MS)
+  return { tickets: recent.sort((a, b) => b.lastCommitAt - a.lastCommitAt), olderCount: tickets.size - recent.length, problems }
 }
 
 export async function getTicket({ loadConfig, records, getFrom, now }: Deps, text: string): Promise<TicketView> {
@@ -154,6 +158,10 @@ async function openTerminal(orca: OrcaWorkerApi, config: Config, repo: string): 
   await orca.host.call('terminal.focus', { terminalId })
 }
 
+function requireNotDev(branch: string): void {
+  if (isDevBranch(branch)) throw new Error(`${branch} is itself a dev branch`)
+}
+
 const DONE = { done: true } as const
 
 export function register(orca: OrcaWorkerApi, deps: Deps): void {
@@ -177,6 +185,11 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
     await pullBranch(await requireBranch(await deps.loadConfig(), input), input.branch)
     return DONE
   })
+  orca.panels.handle('repo.push', async (input) => {
+    const path = await requireBranch(await deps.loadConfig(), input)
+    requireNotDev(input.branch)
+    return { message: await pushBranch(path, input.branch) }
+  })
   orca.panels.handle('repo.getLatest', async (input) => {
     const config = await deps.loadConfig()
     return { message: await getLatest(await requireBranch(config, input), input.branch, config.releaseBranch) }
@@ -184,7 +197,7 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('repo.mergeToDev', async (input) => {
     const config = await deps.loadConfig()
     const path = await requireBranch(config, input)
-    if (isDevBranch(input.branch)) throw new Error(`${input.branch} is itself a dev branch`)
+    requireNotDev(input.branch)
     const { devBranches } = await findBranches(config, input.key, input.repo)
     if (!devBranches.some(({ name }) => name === input.dev)) throw new Error(`${input.dev} is not a dev branch of ${input.repo}`)
     return { message: await mergeToDev(path, input.branch, input.dev) }

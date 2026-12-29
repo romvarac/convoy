@@ -41,7 +41,7 @@ function setup(branches: Record<string, string>, options: { workspaces?: string[
 test('lists tickets newest first without calling GitLab', async () => {
   const { calls, start } = setup({ a: 'feature/APP-1', b: 'feature/APP-1-y', c: 'master' })
   const answer = await (await start()).request('tickets.list')
-  assert.deepEqual(answer, { problems: [], tickets: [{ key: 'APP-1', repoCount: 2, latestRepo: 'a', stalled: false, lastCommitAt: Date.parse('2026-12-29T03:00:00Z') }] })
+  assert.deepEqual(answer, { problems: [], olderCount: 0, tickets: [{ key: 'APP-1', repoCount: 2, latestRepo: 'a', stalled: false, lastCommitAt: Date.parse('2026-12-29T03:00:00Z') }] })
   assert.deepEqual(calls, [])
 })
 test('answers one ticket from git and GitLab', async () => {
@@ -147,4 +147,22 @@ test('does not merge one dev branch into another', async () => {
   execFileSync('git', ['update-ref', 'refs/remotes/origin/shop-dev', 'HEAD'], { cwd: join(s.config.root, 'a') })
   const worker = await s.start()
   await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'feature/APP-1-dev', dev: 'shop-dev' }), /is itself a dev branch/)
+})
+test('pushes only a branch of the ticket, and no dev branch', async () => {
+  const worker = await setup({ a: 'feature/APP-1', b: 'feature/APP-1-dev' }).start()
+  await assert.rejects(() => worker.request('repo.push', { key: 'APP-1', repo: 'a', branch: 'master' }), /not a branch of APP-1/)
+  await assert.rejects(() => worker.request('repo.push', { key: 'APP-1', repo: 'b', branch: 'feature/APP-1-dev' }), /is itself a dev branch/)
+})
+test('lists only tickets with a commit in the last 6 weeks, and counts the older ones', async () => {
+  const s = setup({ a: 'feature/APP-1', b: 'feature/APP-2', c: 'feature/APP-3', d: 'feature/APP-3' })
+  const WEEK = 7 * 24 * 3_600_000
+  const commitAt = (repo: string, at: number) => execFileSync('git', ['commit', '-q', '--amend', '--allow-empty', '-m', 'x'], { cwd: join(s.config.root, repo), stdio: 'pipe',
+    env: { ...process.env, GIT_AUTHOR_NAME: 'n', GIT_AUTHOR_EMAIL: 'n@x', GIT_COMMITTER_NAME: 'n', GIT_COMMITTER_EMAIL: 'n@x', GIT_COMMITTER_DATE: new Date(at).toISOString() } })
+  commitAt('a', NOW - 6 * WEEK + 60_000)
+  commitAt('b', NOW - 6 * WEEK - 60_000)
+  // Old in one repo only, so the ticket is still in use and counts both.
+  commitAt('c', NOW - 20 * WEEK)
+  const { tickets, olderCount } = await (await s.start()).request('tickets.list')
+  assert.deepEqual(tickets.map(({ key, repoCount }) => [key, repoCount]), [['APP-3', 2], ['APP-1', 1]])
+  assert.equal(olderCount, 1)
 })

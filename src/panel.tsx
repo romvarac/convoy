@@ -3,10 +3,11 @@ import {
   ListItem, on, plugin, Progress, read, RelativeTime, Row, set, settings, shell, Spinner, Stack, Text, Textarea, type OrcaNode,
   type PanelContext, type Tone
 } from 'orca'
-import { branchFacts, describeCheckout, shortBranch, stageTone, type Fact } from './describe'
+import { branchFacts, describeCheckout, devFact, shortBranch, stageTone, type Fact } from './describe'
 import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
-import type { BranchChanges, NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView, WaitView } from './protocol'
+import { isDevBranch } from './rules'
+import { LISTED_WEEKS, type BranchChanges, type NeedView, type RepoView, type Stage, type TicketListItem, type TicketRecord, type TicketView, type WaitView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
 const REQUEST_TIMEOUT_MS = 90_000
@@ -17,7 +18,7 @@ const STAGE_NAMES: Record<Stage, string> = { code: 'Code', ci: 'CI', open: 'MR o
 /** The open ticket; null shows the list. */
 const selected = atom<string | null>(null)
 const ticket = atom<TicketView | null>(null)
-const list = atom<{ tickets: TicketListItem[]; problems: string[] } | null>(null)
+const list = atom<{ tickets: TicketListItem[]; olderCount: number; problems: string[] } | null>(null)
 const isLoading = atom(false)
 const isFetching = atom(false)
 const fetchProblems = atom<string[]>([])
@@ -140,6 +141,8 @@ const switchTo = (key: string, repo: string, branch: string) => {
 const pull = (key: string, repo: string, branch: string) =>
   act(() => plugin.request('repo.pull', { key, repo, branch }, changeOptions), true)
 
+const push = (key: string, repo: string, branch: string) =>
+  act(() => plugin.request('repo.push', { key, repo, branch }, changeOptions), true)
 const getLatest = (key: string, repo: string, branch: string) =>
   act(() => plugin.request('repo.getLatest', { key, repo, branch }, changeOptions), true)
 const mergeToDev = (key: string, repo: string, branch: string, dev: string) =>
@@ -303,8 +306,17 @@ function Setup({ problems }: { problems: SettingProblem[] }) {
 function TicketList() {
   const value = read(list)
   if (!value) return null
+  const { olderCount } = value
+  const older = `${olderCount} older ${olderCount === 1 ? 'ticket' : 'tickets'}, with no commit in ${LISTED_WEEKS} weeks, ${olderCount === 1 ? 'is' : 'are'} not shown.`
   if (value.tickets.length === 0) {
-    return <Stack><Problems items={value.problems} /><EmptyState title="No ticket branches" description="No local branch name has one of your ticket prefixes." /></Stack>
+    return (
+      <Stack>
+        <Problems items={value.problems} />
+        {olderCount > 0
+          ? <EmptyState title="No recent tickets" description={older} />
+          : <EmptyState title="No ticket branches" description="No local branch name has one of your ticket prefixes." />}
+      </Stack>
+    )
   }
   return (
     <Stack gap="sm">
@@ -320,6 +332,7 @@ function TicketList() {
           </ListItem>
         ))}
       </List>
+      {olderCount > 0 ? <Text size="xs" muted>{older}</Text> : null}
     </Stack>
   )
 }
@@ -420,6 +433,13 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
   const current = repo.branches.find(({ name }) => name !== null && name === repo.currentBranch)
   const sync = current?.sync
   const targets = repo.devMerge?.targets ?? []
+  // A merged branch may be gone from GitLab, and pushing would bring it back.
+  const pushable = repo.stage === 'merged' ? [] : repo.branches.flatMap(({ name, sync }) => {
+    if (name === null || isDevBranch(name)) return []
+    if (sync?.kind === 'not-pushed') return [{ name, text: 'Push' }]
+    if (sync?.kind !== 'counts' || sync.ahead === 0 || sync.behind > 0) return []
+    return [{ name, text: `Push ${sync.ahead} commit${sync.ahead === 1 ? '' : 's'}` }]
+  })
   const shownDev = read(showsAllDev) ? targets : targets.slice(0, 1)
   const canPull = sync?.kind === 'fetch-needed' || (sync?.kind === 'counts' && sync.behind > 0 && sync.ahead === 0)
   return (
@@ -432,6 +452,11 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
         <Button size="sm" variant="outline" disabled={isBusy} tooltip="Merge the release branch into this one"
           onPress={() => getLatest(ticketKey, repo.name, current.name ?? '')}>Get latest</Button>
       ) : null}
+      {pushable.map(({ name, text }) => (
+        <Button key={`push-${name}`} size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={() => push(ticketKey, repo.name, name)}>
+          {pushable.length > 1 ? `${text}: ${shortBranch(name)}` : text}
+        </Button>
+      ))}
       {shownDev.map(({ name }) => (
         <Button key={name} size="sm" variant="outline" disabled={isBusy} onPress={() => set(devToConfirm, name)}>
           {`Merge to ${shortBranch(name)}`}
@@ -527,7 +552,7 @@ function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey
             {branch.name === null ? null : branch.name === repo.currentBranch
               ? <Row><Badge tone="success">{shortBranch(branch.name)}</Badge></Row>
               : <Text size="xs" weight="medium">{shortBranch(branch.name)}</Text>}
-            <Facts facts={branchFacts(branch, now, repo.stage === null)} />
+            <Facts facts={[...branchFacts(branch, now, repo.stage === null), ...(repo.devMerge?.branch === branch.name ? [devFact(repo.devMerge)] : [])]} />
           </Stack>
         ))}
         {isWrong ? (

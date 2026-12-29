@@ -12,6 +12,8 @@ export type GitBranch = {
   lastCommitAt: number
   /** Newest commit made on it that is not in the release branch. */
   unreleasedAt: number | null
+  /** Commits that the most recently used dev branch lacks; null when there is no dev branch. */
+  notInDev: number | null
 }
 
 export type GitRepo = {
@@ -134,10 +136,11 @@ function checkoutOf(git: GitRepo | undefined): RepoView['checkout'] {
 export const isDevBranch = (name: string) => name.endsWith('dev')
 
 function devMergeOf({ branches, currentBranch, devBranches }: GitRepo): RepoView['devMerge'] {
-  const names = branches.map(({ name }) => name).filter((name) => !isDevBranch(name))
+  const own = branches.filter(({ name }) => !isDevBranch(name))
   // Of several, only the checked-out one is surely meant.
-  const branch = names.length === 1 ? names[0] : names.find((name) => name === currentBranch)
-  return branch && devBranches.length > 0 ? { branch, targets: devBranches } : null
+  const branch = own.length === 1 ? own[0] : own.find(({ name }) => name === currentBranch)
+  if (!branch || branch.notInDev === null) return null
+  return { branch: branch.name, targets: devBranches, missing: branch.notInDev }
 }
 
 function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: TicketInput) {

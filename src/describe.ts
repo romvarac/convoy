@@ -2,7 +2,7 @@
 // broken, and neutral is under way. Not `accent` for that: some themes make it the loudest of all.
 // The words say it all, so no colour is needed to understand them.
 import type { Tone } from 'orca'
-import type { BranchView, MrView, RepoView, Stage } from './protocol'
+import type { BranchView, DevMerge, MrView, RepoView, Stage } from './protocol'
 
 export type Fact = { text: string; tone?: Tone }
 
@@ -69,6 +69,13 @@ export function branchFacts({ sync, mrs }: BranchView, now: number, isUncertain 
   }
   if (mrs.length === 0) facts.push(isUncertain ? { text: 'MR ?' } : { text: 'no MR', tone: 'warning' })
   return facts
+}
+
+/** As of the last fetch. Neutral when it lacks some, as not every change has to go there. */
+export function devFact({ targets: [dev], missing }: DevMerge): Fact {
+  const name = shortBranch(dev.name)
+  if (missing === 0) return { text: `in ${name}`, tone: 'success' }
+  return { text: `${missing} commit${missing === 1 ? '' : 's'} not in ${name}`, tone: 'neutral' }
 }
 
 export function describeCheckout(repo: RepoView): string | null {

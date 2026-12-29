@@ -35,6 +35,9 @@ export type BranchView = {
 /** A branch on GitLab, as of the last fetch, that tickets are merged into for testing. */
 export type DevBranch = { name: string; lastCommitAt: number }
 
+/** `missing`: how many commits of `branch` the first target lacks. */
+export type DevMerge = { branch: string; targets: DevBranch[]; missing: number }
+
 export type RepoView = {
   name: string
   ignored: boolean
@@ -48,7 +51,7 @@ export type RepoView = {
   stalled: boolean
   branches: BranchView[]
   /** What can be merged to dev: `branch` into any of `targets`, the most recently used first. */
-  devMerge: { branch: string; targets: DevBranch[] } | null
+  devMerge: DevMerge | null
 }
 
 /** `added` and `removed` count lines, and are null for a binary file. */
@@ -97,6 +100,9 @@ export type TicketView = {
   readAt: number
 }
 
+/** Three sprints of two weeks. */
+export const LISTED_WEEKS = 6
+
 export type TicketListItem = {
   key: string
   repoCount: number
@@ -107,8 +113,8 @@ export type TicketListItem = {
 
 declare module 'orca' {
   interface PluginRequests {
-    /** Every ticket with a local branch. Git only, no GitLab calls. */
-    'tickets.list': { output: { tickets: TicketListItem[]; problems: string[] } }
+    /** Tickets with a local branch and a recent commit; `olderCount` are left out. Git only, no GitLab calls. */
+    'tickets.list': { output: { tickets: TicketListItem[]; olderCount: number; problems: string[] } }
     /** Updates `origin/*` in the ticket's repos: never a branch or a file. */
     'ticket.fetch': { input: { key: string }; output: { problems: string[] } }
     'repo.changes': { input: { key: string; repo: string }; output: { branches: BranchChanges[] } }
@@ -118,6 +124,8 @@ declare module 'orca' {
     'repo.switch': { input: { key: string; repo: string; branch: string }; output: { done: true } }
     /** Fetches, then moves the checked-out branch forward to origin's. Never merges. */
     'repo.pull': { input: { key: string; repo: string; branch: string }; output: { done: true } }
+    /** Pushes a ticket branch, never over commits that GitLab has and the repo does not. */
+    'repo.push': { input: { key: string; repo: string; branch: string }; output: { message: string } }
     /** Merges the release branch into the checked-out branch, without pushing. A conflict changes nothing. */
     'repo.getLatest': { input: { key: string; repo: string; branch: string }; output: { message: string } }
     /** Merges the branch, as GitLab has it, into a dev branch and pushes that. Never touches the repo's files. */

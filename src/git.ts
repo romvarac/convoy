@@ -107,7 +107,7 @@ async function readRefs(path: string, prefix: string): Promise<Ref[]> {
   })
 }
 
-async function readBranch(path: string, local: Ref, origin: Ref | undefined, released: Ref | undefined): Promise<GitBranch> {
+async function readBranch(path: string, local: Ref, origin: Ref | undefined, released: Ref | undefined, dev: string | undefined): Promise<GitBranch> {
   let ahead = 0
   let behind = 0
   if (origin && origin.sha !== local.sha) {
@@ -120,7 +120,9 @@ async function readBranch(path: string, local: Ref, origin: Ref | undefined, rel
     ahead,
     behind,
     lastCommitAt: Math.max(local.at, origin?.at ?? 0),
-    unreleasedAt: released ? await readUnreleasedAt(path, [local.sha, origin?.sha ?? local.sha], released) : null
+    unreleasedAt: released ? await readUnreleasedAt(path, [local.sha, origin?.sha ?? local.sha], released) : null,
+    // Its own line only, or merging the release branch in would add every commit of that.
+    notInDev: dev ? await countNew(path, `${ORIGIN}${dev}`, local.sha, '--first-parent') : null
   }
 }
 
@@ -165,9 +167,12 @@ export async function readRepo(
   const mine = locals.filter((ref) => keys.isIn(ref.name, key))
   const originOf = (ref: Ref) => origins.find((origin) => origin.name === ref.name)
   const released = origins.find((ref) => ref.name === releaseBranch)
+  // One dev branch often takes every ticket, so its name says nothing about this one.
+  const devBranches = origins.filter(({ name }) => isDevBranch(name) && name !== releaseBranch)
+    .map(({ name, at }) => ({ name, lastCommitAt: at })).sort((a, b) => b.lastCommitAt - a.lastCommitAt)
   const tips = mine.flatMap((ref) => [ref.sha, originOf(ref)?.sha ?? ref.sha])
   const [branches, lastOwn] = await Promise.all([
-    Promise.all(mine.map((ref) => readBranch(path, ref, originOf(ref), released))),
+    Promise.all(mine.map((ref) => readBranch(path, ref, originOf(ref), released, devBranches[0]?.name))),
     readLastOwn(path, tips, released)
   ])
   return {
@@ -176,9 +181,7 @@ export async function readRepo(
     currentBranch: current.trim() || null,
     dirty: status !== '',
     branches,
-    // One dev branch often takes every ticket, so its name says nothing about this one.
-    devBranches: origins.filter(({ name }) => isDevBranch(name) && name !== releaseBranch)
-      .map(({ name, at }) => ({ name, lastCommitAt: at })).sort((a, b) => b.lastCommitAt - a.lastCommitAt),
+    devBranches,
     lastOwn
   }
 }
@@ -268,8 +271,8 @@ export async function pullBranch(path: string, branch: string): Promise<void> {
 const commits = (count: number) => `${count} commit${count === 1 ? '' : 's'}`
 
 /** How many commits `to` has that `from` does not. */
-const countNew = async (path: string, from: string, to: string) =>
-  Number(await run('git', ['rev-list', '--count', `${from}..${to}`], path))
+const countNew = async (path: string, from: string, to: string, ...options: string[]) =>
+  Number(await run('git', ['rev-list', '--count', ...options, `${from}..${to}`], path))
 
 async function requireOrigin(path: string, branch: string): Promise<string> {
   const ref = (await readRefs(path, ORIGIN)).find(({ name }) => name === branch)
@@ -322,22 +325,55 @@ export async function getLatest(path: string, branch: string, releaseBranch: str
   return `Merged ${commits(count)} from ${releaseBranch}. Not pushed yet.`
 }
 
-/** Merges `branch` into `dev`, both as GitLab has them, and pushes `dev`. Checks nothing out. Says what it did. */
-export async function mergeToDev(path: string, branch: string, dev: string): Promise<string> {
-  // A repo can name other addresses to push to than the one it fetches from.
+/** A repo can name other addresses to push to than the one it fetches from. */
+async function requireOneAddress(path: string): Promise<void> {
   const out = await run('git', ['config', '--includes', '--null', '--get-regexp', '^remote\\.origin\\.(push)?url$'], path)
   // Each is the name, a line break and the address.
   const addresses = new Set(out.split('\0').filter(Boolean).map((entry) => entry.slice(entry.indexOf('\n') + 1)))
-  if (addresses.size !== 1) throw new Error('not merged: this repo pushes to another address than it fetches from')
+  if (addresses.size !== 1) throw new Error('not pushed: this repo pushes to another address than it fetches from')
+}
+
+/** Refused unless GitLab's branch is still at `seen` (empty: not there): a plain push would bring back a deleted one. */
+async function push(path: string, sha: string, branch: string, seen: string, ...options: string[]): Promise<void> {
+  const ref = `${LOCAL}${branch}`
+  try {
+    await run('git', [
+      'push', '--quiet', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${ref}:${seen}`, ...options, 'origin', `${sha}:${ref}`
+    ], path, CHANGE_TIMEOUT_MS)
+  } catch (error) {
+    if (!(error as Error).message.includes('stale info')) throw error
+    throw new Error(`not pushed: GitLab moved or deleted ${branch} since it was read`, { cause: error })
+  }
+}
+
+/** Pushes a branch that has every commit GitLab has of it. Says what it did. */
+export async function pushBranch(path: string, branch: string): Promise<string> {
+  await requireOneAddress(path)
+  await fetchOrigin(path)
+  const local = `${LOCAL}${branch}`
+  const pushed = (await readRefs(path, ORIGIN)).find(({ name }) => name === branch)
+  if (!pushed) {
+    // From the branch by name, as only that can be linked to the one on GitLab for later pulls.
+    await push(path, local, branch, '', '--set-upstream')
+    return `Pushed ${branch}, which is new on GitLab.`
+  }
+  const missing = await countNew(path, local, pushed.sha)
+  if (missing > 0) throw new Error(`not pushed: GitLab has ${commits(missing)} this branch does not have, so pull or merge those first`)
+  const count = await countNew(path, pushed.sha, local)
+  if (count === 0) return 'GitLab already has every commit of this branch.'
+  await push(path, local, branch, pushed.sha)
+  return `Pushed ${commits(count)} to ${branch}.`
+}
+
+/** Merges `branch` into `dev`, both as GitLab has them, and pushes `dev`. Checks nothing out. Says what it did. */
+export async function mergeToDev(path: string, branch: string, dev: string): Promise<string> {
+  await requireOneAddress(path)
   await fetchOrigin(path)
   const [source, target] = [await requireOrigin(path, branch), await requireOrigin(path, dev)]
   const unpushed = await countNew(path, source, `${LOCAL}${branch}`)
   if (unpushed > 0) throw new Error(`not merged: the branch has ${commits(unpushed)} that GitLab does not have, so push first`)
   if (await countNew(path, target, source) === 0) return `${dev} already has this branch.`
   const merged = await mergeCommits(path, target, source, dev, `Merge branch '${branch}' into ${dev}`)
-  // Refused unless dev is still where it was read: a plain push would bring back a deleted branch.
-  await run('git', [
-    'push', '--quiet', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${LOCAL}${dev}:${target}`, 'origin', `${merged}:${LOCAL}${dev}`
-  ], path, CHANGE_TIMEOUT_MS)
+  await push(path, merged, dev, target)
   return `Merged into ${dev} and pushed.`
 }

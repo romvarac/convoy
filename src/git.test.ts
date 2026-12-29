@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { ticketKeys } from './keys'
-import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
+import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, pushBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 
 const ME = 'me@example.com'
 const OPTIONS = { keys: ticketKeys(['APP']), releaseBranch: 'master' }
@@ -53,7 +53,7 @@ test('reads a clean pushed ticket branch', async () => {
   assert.equal(repo.project, 'team/group/svc')
   assert.equal(repo.currentBranch, BRANCH)
   assert.equal(repo.dirty, false)
-  assert.deepEqual(repo.branches, [{ name: BRANCH, originSha: git(path, ['rev-parse', 'HEAD']), ahead: 0, behind: 0,
+  assert.deepEqual(repo.branches, [{ name: BRANCH, originSha: git(path, ['rev-parse', 'HEAD']), ahead: 0, behind: 0, notInDev: null,
     lastCommitAt: Date.parse('2026-12-21T00:00:00Z'), unreleasedAt: Date.parse('2026-12-21T00:00:00Z') }])
 })
 test('counts commits to push and to pull', async () => {
@@ -505,7 +505,7 @@ test('does not merge to dev when the repo would push somewhere other than origin
     git(root, ['init', '-q', '--bare', elsewhere])
     git(path, ['config', '--add', setting, elsewhere])
     const before = onOrigin(DEV)
-    await assert.rejects(mergeToDev(path, BRANCH, DEV), /not merged: this repo pushes to another address/)
+    await assert.rejects(mergeToDev(path, BRANCH, DEV), /not pushed: this repo pushes to another address/)
     assert.equal(onOrigin(DEV), before)
     assert.equal(git(elsewhere, ['for-each-ref']), '')
   }
@@ -544,11 +544,74 @@ test('does not push to dev when it was deleted or moved after it was read', asyn
     writeFileSync(join(root, 'global'), `[remote "origin"]\n\treceivepack = ${hook}\n`)
     process.env.GIT_CONFIG_GLOBAL = join(root, 'global')
     try {
-      await assert.rejects(mergeToDev(path, BRANCH, DEV), /stale info/)
+      await assert.rejects(mergeToDev(path, BRANCH, DEV), /not pushed: GitLab moved or deleted feature\/APP-179-dev since it was read/)
     } finally {
       if (real === undefined) delete process.env.GIT_CONFIG_GLOBAL
       else process.env.GIT_CONFIG_GLOBAL = real
     }
     assert.equal(git(origin, ['for-each-ref', '--format=%(objectname)', `refs/heads/${DEV}`]), change[1] === '-D' ? '' : git(origin, ['rev-parse', 'master']))
   }
+})
+test('pushes the commits GitLab does not have, and touches no file', async () => {
+  const { path, state, onOrigin } = mergeable()
+  commit(path, 'one')
+  commit(path, 'two')
+  writeFileSync(join(path, 'mine.txt'), 'edited, not committed')
+  const before = state()
+  assert.equal(await pushBranch(path, BRANCH), 'Pushed 2 commits to feature/APP-179-x.')
+  assert.equal(onOrigin(BRANCH), git(path, ['rev-parse', 'HEAD']))
+  assert.deepEqual(state(), before)
+  assert.equal(await pushBranch(path, BRANCH), 'GitLab already has every commit of this branch.')
+})
+test('pushes a branch that is new on GitLab, and lets git pull it later', async () => {
+  const { path, onOrigin } = mergeable()
+  git(path, ['checkout', '-q', '-b', 'feature/APP-179-new'])
+  assert.equal(await pushBranch(path, 'feature/APP-179-new'), 'Pushed feature/APP-179-new, which is new on GitLab.')
+  assert.equal(onOrigin('feature/APP-179-new'), git(path, ['rev-parse', 'HEAD']))
+  assert.equal(git(path, ['rev-parse', '--abbrev-ref', '@{u}']), 'origin/feature/APP-179-new')
+})
+test('does not push over commits of a teammate, nor bring back a deleted branch', async () => {
+  const { root, path, other, onOrigin } = mergeable()
+  commit(path, 'mine')
+  git(other, ['fetch', '-q'])
+  git(other, ['checkout', '-q', '-B', BRANCH, `origin/${BRANCH}`])
+  commit(other, 'theirs')
+  git(other, ['push', '-q', 'origin', BRANCH])
+  const theirs = onOrigin(BRANCH)
+  await assert.rejects(pushBranch(path, BRANCH), /not pushed: GitLab has 1 commit this branch does not have/)
+  assert.equal(onOrigin(BRANCH), theirs)
+  git(path, ['reset', '-q', '--hard', `origin/${BRANCH}`])
+  commit(path, 'mine again')
+  git(join(root, 'origin.git'), ['branch', '-D', BRANCH])
+  await assert.rejects(pushBranch(path, BRANCH), /not pushed: GitLab moved or deleted feature\/APP-179-x since it was read/)
+  assert.equal(git(join(root, 'origin.git'), ['branch', '--list', BRANCH]), '')
+})
+test('does not push a branch to another address, or with unsafe settings', async () => {
+  for (const [setting, reason] of [['remote.origin.pushurl', /another address/], ['push.pushOption', /own git settings/]] as const) {
+    const { path, onOrigin } = mergeable()
+    commit(path, 'mine')
+    git(path, ['config', setting, '/elsewhere.git'])
+    const before = onOrigin(BRANCH)
+    await assert.rejects(pushBranch(path, BRANCH), reason)
+    assert.equal(onOrigin(BRANCH), before)
+  }
+})
+test('counts what the dev branch in use lacks, with a merge as one commit, and nothing once merged', async () => {
+  const { path } = mergeable()
+  await fetchOrigin(path)
+  const missing = async () => {
+    const url = git(path, ['remote', 'get-url', 'origin'])
+    git(path, ['remote', 'set-url', 'origin', 'git@gitlab.example.com:team/group/svc.git'])
+    const { branches } = await readRepo(path, 'APP-179', OPTIONS)
+    git(path, ['remote', 'set-url', 'origin', url])
+    return branches[0].notInDev
+  }
+  const before = await missing()
+  await getLatest(path, BRANCH, 'master')
+  assert.equal(await missing(), (before ?? 0) + 1)
+  await pushBranch(path, BRANCH)
+  await mergeToDev(path, BRANCH, DEV)
+  assert.equal(await missing(), 0)
+  // Three of its own: the first work, the teammate's, and mine.txt.
+  assert.equal(before, 3)
 })

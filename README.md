@@ -11,9 +11,11 @@ Convoy changes a repo, or GitLab, only when you press one of these:
   have, or when it would overwrite a file that is uncommitted or ignored by git.
 - **Get latest** fetches, then merges the release branch into the checked-out ticket branch. It pushes
   nothing, and refuses when the repo has uncommitted files or the branch is behind GitLab.
-- **Merge to …dev** is the only one that **changes GitLab**. After you confirm, it merges the ticket branch,
+- **Push** sends your ticket branch to GitLab. It never forces, and refuses when GitLab has commits you do not.
+- **Merge to …dev** also **changes GitLab**. After you confirm, it merges the ticket branch,
   as GitLab has it, into a dev branch and pushes that. Your files and checked-out branch stay as they are.
-  Any branch on GitLab whose name ends in `dev` counts, and the most recently used one is offered first. It never creates a dev branch.
+  Any branch on GitLab whose name ends in `dev` counts, and the most recently used one is offered
+  first. It never creates a dev branch.
 
 A merge with conflicts changes nothing and names the files, for you to merge in the terminal.
 These do not run the repo's git hooks. Your notes are kept in `~/.local/share/convoy/<ticket>.json`.
@@ -26,10 +28,10 @@ These do not run the repo's git hooks. Your notes are kept in `~/.local/share/co
 
 ## Add it to Orca
 
-Current version: [v0.2.1](https://github.com/romvarac/convoy/releases/tag/v0.2.1)
+Current version: [v0.3.0](https://github.com/romvarac/convoy/releases/tag/v0.3.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.2.1
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.3.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -57,6 +59,9 @@ Then fill in Settings → Plugins → Convoy:
 - **New work after a merge** puts a merged repo back at Code until it has an MR.
 - **Changes** in an open repo are the commits on your local branch since it left the release branch.
   Uncommitted work is not included. A renamed file shows as deleted and new.
+- **"3 commits not in …dev"** compares your local branch with the most recently used dev branch, as of your last
+  fetch. Merging the release branch in counts as one commit.
+- **The ticket list** has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.
 - **Stalled** means no commit for more than 3 days.
 - **`?`** means GitLab could not be read or has not decided yet. It is never shown as "no MR".
 

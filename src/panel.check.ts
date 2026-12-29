@@ -12,7 +12,7 @@ export default defineCheck({
   setup: { settings: { ...settings, reposFolder: '', ticketPrefixes: '' }, results: onBranch('master') },
   list: {
     settings, results: onBranch('master'),
-    requests: { 'tickets.list': () => ({ problems: [], tickets: [
+    requests: { 'tickets.list': () => ({ problems: [], olderCount: 2, tickets: [
       { key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
       { key: 'OPS-33', repoCount: 1, lastCommitAt: NOW - 45 * 86_400_000, latestRepo: 'reports', stalled: true }
     ] }) }
