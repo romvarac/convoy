@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { ticketKeys } from './keys'
-import { fetchOrigin, findRepos, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
+import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 
 const ME = 'me@example.com'
 const OPTIONS = { keys: ticketKeys(['APP']), releaseBranch: 'master' }
@@ -376,4 +376,116 @@ test('neither pulls nor switches over a file that git ignores', async () => {
   await assert.rejects(switchBranch(path, 'tracked'), /would be overwritten/)
   assert.equal(readFileSync(join(path, 'local.env'), 'utf8'), 'mine')
   assert.equal(branchOf(path), BRANCH)
+})
+
+const DEV = 'feature/APP-179-dev'
+/** As `behind`, but level on the ticket branch, with new work on master and a dev branch on origin. */
+function mergeable(file = 'theirs.txt') {
+  const { root, path } = behind()
+  const other = join(root, 'other')
+  const write = (cwd: string, name: string, text: string) => { writeFileSync(join(cwd, name), text); git(cwd, ['add', '-f', name]) }
+  write(path, 'mine.txt', 'mine')
+  git(path, ['pull', '-q', '--ff-only', 'origin', BRANCH])
+  commit(path, 'adds mine.txt')
+  git(path, ['push', '-q', 'origin', BRANCH])
+  for (const branch of ['master', DEV]) {
+    git(other, branch === DEV ? ['checkout', '-q', '-b', DEV, 'origin/master'] : ['checkout', '-q', 'master'])
+    write(other, file, `from ${branch}`)
+    commit(other, `work on ${branch}`)
+    git(other, ['push', '-q', 'origin', branch])
+  }
+  const state = () => [git(path, ['rev-parse', 'HEAD']), git(path, ['status', '--porcelain']), branchOf(path)]
+  const onOrigin = (branch: string) => git(join(root, 'origin.git'), ['rev-parse', branch])
+  return { root, path, other, write, state, onOrigin }
+}
+test('gets the latest release branch into the checked-out branch, and pushes nothing', async () => {
+  const { path, onOrigin } = mergeable()
+  const before = onOrigin(BRANCH)
+  assert.equal(await getLatest(path, BRANCH, 'master'), 'Merged 1 commit from master. Not pushed yet.')
+  assert.equal(readFileSync(join(path, 'theirs.txt'), 'utf8'), 'from master')
+  assert.equal(readFileSync(join(path, 'mine.txt'), 'utf8'), 'mine')
+  assert.equal(git(path, ['log', '-1', '--format=%s']), `Merge branch 'master' into ${BRANCH}`)
+  assert.equal(git(path, ['status', '--porcelain']), '')
+  assert.equal(onOrigin(BRANCH), before)
+  assert.equal(await getLatest(path, BRANCH, 'master'), 'Already has the latest master.')
+})
+test('getting the latest names the conflicting files and changes nothing', async () => {
+  const { path, state } = mergeable('mine.txt')
+  const before = state()
+  await assert.rejects(getLatest(path, BRANCH, 'master'), /^Error: not merged: master conflicts in mine\.txt/)
+  assert.deepEqual(state(), before)
+  assert.equal(existsSync(join(path, '.git', 'MERGE_HEAD')), false)
+})
+test('getting the latest refuses uncommitted files, another branch, and a branch that is behind', async () => {
+  const { path, other, state } = mergeable()
+  await assert.rejects(getLatest(path, 'feature/APP-179-y', 'master'), /not checked out/)
+  writeFileSync(join(path, 'mine.txt'), 'edited')
+  await assert.rejects(getLatest(path, BRANCH, 'master'), /uncommitted files/)
+  git(path, ['checkout', '-q', '--', 'mine.txt'])
+  git(other, ['fetch', '-q'])
+  git(other, ['checkout', '-q', '-B', BRANCH, `origin/${BRANCH}`])
+  commit(other, 'teammate again')
+  git(other, ['push', '-q', 'origin', BRANCH])
+  const before = state()
+  await assert.rejects(getLatest(path, BRANCH, 'master'), /GitLab has 1 commit this branch does not have/)
+  assert.deepEqual(state(), before)
+})
+test('getting the latest keeps a file that git ignores', async () => {
+  const { path } = mergeable('local.env')
+  writeFileSync(join(path, '.git', 'info', 'exclude'), 'local.env\n')
+  writeFileSync(join(path, 'local.env'), 'mine')
+  await assert.rejects(getLatest(path, BRANCH, 'master'), /would be overwritten/)
+  assert.equal(readFileSync(join(path, 'local.env'), 'utf8'), 'mine')
+})
+test('merges the pushed branch into dev on origin, and leaves the repo as it is', async () => {
+  const { path, root, state, onOrigin } = mergeable()
+  writeFileSync(join(path, 'mine.txt'), 'edited, not committed')
+  const before = state()
+  const [oldDev, source] = [onOrigin(DEV), onOrigin(BRANCH)]
+  assert.equal(await mergeToDev(path, BRANCH, DEV), 'Merged into feature/APP-179-dev and pushed.')
+  assert.deepEqual(state(), before)
+  const origin = join(root, 'origin.git')
+  assert.equal(git(origin, ['log', '-1', '--format=%P|%s', DEV]), `${oldDev} ${source}|Merge branch '${BRANCH}' into ${DEV}`)
+  assert.equal(git(origin, ['show', `${DEV}:mine.txt`]), 'mine')
+  assert.equal(git(origin, ['show', `${DEV}:theirs.txt`]), `from ${DEV}`)
+  assert.equal(git(path, ['branch', '--list', DEV]), '')
+  assert.equal(await mergeToDev(path, BRANCH, DEV), 'feature/APP-179-dev already has this branch.')
+})
+test('moves dev forward without a merge commit when it has nothing of its own', async () => {
+  const { path, root, onOrigin } = mergeable()
+  git(join(root, 'origin.git'), ['branch', '-f', DEV, 'master~1'])
+  await mergeToDev(path, BRANCH, DEV)
+  assert.equal(onOrigin(DEV), onOrigin(BRANCH))
+})
+test('merging to dev names the conflicting files and pushes nothing', async () => {
+  const { path, state, onOrigin } = mergeable('mine.txt')
+  const before = [...state(), onOrigin(DEV)]
+  await assert.rejects(mergeToDev(path, BRANCH, DEV), /^Error: not merged: feature\/APP-179-dev conflicts in mine\.txt/)
+  assert.deepEqual([...state(), onOrigin(DEV)], before)
+})
+test('merging to dev refuses commits that are not pushed, and branches GitLab does not have', async () => {
+  const { path, onOrigin } = mergeable()
+  const before = onOrigin(DEV)
+  await assert.rejects(mergeToDev(path, BRANCH, 'feature/APP-179-gone-dev'), /GitLab has no branch feature\/APP-179-gone-dev/)
+  commit(path, 'not pushed')
+  await assert.rejects(mergeToDev(path, BRANCH, DEV), /1 commit that GitLab does not have, so push first/)
+  assert.equal(onOrigin(DEV), before)
+})
+test('neither gets the latest nor merges to dev in a repo whose own settings may run a program', async () => {
+  const { path, state, onOrigin } = mergeable()
+  for (const setting of ['merge.x.driver', 'push.pushOption', 'push.gpgSign']) {
+    git(path, ['config', setting, 'anything'])
+    const before = [...state(), onOrigin(DEV)]
+    await assert.rejects(getLatest(path, BRANCH, 'master'), /own git settings/)
+    await assert.rejects(mergeToDev(path, BRANCH, DEV), /own git settings/)
+    assert.deepEqual([...state(), onOrigin(DEV)], before)
+    git(path, ['config', '--unset', setting])
+  }
+})
+test('finds the dev branches of the ticket on origin', async () => {
+  const { path, other } = mergeable()
+  for (const name of ['feature/APP-1790-dev', 'feature/APP-179dev', 'feature/APP-179-device', 'app-dev']) git(other, ['push', '-q', 'origin', `HEAD:refs/heads/${name}`])
+  await fetchOrigin(path)
+  git(path, ['remote', 'set-url', 'origin', 'git@gitlab.example.com:team/group/svc.git'])
+  assert.deepEqual((await readRepo(path, 'APP-179', OPTIONS)).devBranches, [DEV, 'feature/APP-179dev'])
 })

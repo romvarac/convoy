@@ -134,3 +134,11 @@ for (const name of ['a\nb', 'a\u0003b', 'a\\', 'a\u009bb']) {
     assert.deepEqual(s.host.callsOf('terminal.create'), [])
   })
 }
+test('gets the latest and merges to dev only for the branches of the ticket', async () => {
+  const worker = await setup({ a: 'feature/APP-1' }).start()
+  await assert.rejects(() => worker.request('repo.getLatest', { key: 'APP-1', repo: 'a', branch: 'master' }), /not a branch of APP-1/)
+  await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'master', dev: 'feature/APP-1-dev' }), /not a branch of APP-1/)
+  for (const dev of ['master', 'feature/APP-2-dev', 'feature/APP-1']) {
+    await assert.rejects(() => worker.request('repo.mergeToDev', { key: 'APP-1', repo: 'a', branch: 'feature/APP-1', dev }), /not a dev branch of APP-1/)
+  }
+})

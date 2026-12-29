@@ -7,6 +7,13 @@ const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 const TOOL_FOLDERS = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
 const REASON_MAX_LENGTH = 200
 
+/** What a tool that failed had printed: some answer through their exit code. */
+export class ToolError extends Error {
+  constructor(reason: string, readonly code: unknown, readonly stdout: string, cause: Error) {
+    super(reason, { cause })
+  }
+}
+
 /** Runs a tool without a shell. Rejects with a one-line reason fit for the panel. */
 export function run(tool: 'git' | 'glab', args: string[], cwd?: string, timeoutMs = TIMEOUT_MS): Promise<string> {
   const env = {
@@ -26,7 +33,7 @@ export function run(tool: 'git' | 'glab', args: string[], cwd?: string, timeoutM
   return new Promise((resolve, reject) => {
     execFile(tool, safeArgs, { cwd, env, timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout)
-      reject(new Error(reasonOf(tool, error, stderr, timeoutMs), { cause: error }))
+      reject(new ToolError(reasonOf(tool, error, stderr, timeoutMs), error.code, stdout, error))
     })
   })
 }

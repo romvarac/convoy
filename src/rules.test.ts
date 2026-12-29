@@ -9,7 +9,7 @@ const DAY = 24 * HOUR
 function repo(name: string, over: Partial<GitRepo> = {}): GitRepo {
   const branch = 'feature/APP-179-x'
   return {
-    name, project: `g/${name}`, currentBranch: branch, dirty: false, lastOwn: null,
+    name, project: `g/${name}`, currentBranch: branch, dirty: false, lastOwn: null, devBranches: [],
     branches: [{ name: branch, originSha: `${name}-sha`, ahead: 0, behind: 0, lastCommitAt: NOW - HOUR, unreleasedAt: NOW - HOUR }],
     ...over
   }
@@ -270,4 +270,12 @@ test('new work after a merge links to creating its MR', () => {
 test('marks failed CI and conflicts as broken, and nothing else', () => {
   const t = build({ repos: [repo('a'), repo('b')], mrs: [mr('a', { ci: 'failed', conflict: 'yes', review: review({ openComments: 1 }) })] })
   assert.deepEqual(t.needs.map((n) => [n.text, n.isBroken]), [['CI failed', true], ['resolve conflict', true], ['1 open comment', false], ['no MR', false]])
+})
+test('offers to merge to dev from a checked-out ticket branch that is not itself a dev branch', () => {
+  const dev = 'feature/APP-179-dev'
+  const targets = (over: Partial<GitRepo>) => build({ repos: [repo('a', { devBranches: [dev], ...over })] }).repos[0].devTargets
+  assert.deepEqual(targets({}), [dev])
+  assert.deepEqual(targets({ currentBranch: 'master' }), [])
+  assert.deepEqual(targets({ currentBranch: dev, branches: [{ ...repo('a').branches[0], name: dev }] }), [])
+  assert.deepEqual(build({ repos: [repo('a')] }).repos[0].devTargets, [])
 })

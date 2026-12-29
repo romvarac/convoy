@@ -44,6 +44,8 @@ export type RepoView = {
   lastCommitUncertain: boolean
   stalled: boolean
   branches: BranchView[]
+  /** The ticket's dev branches on GitLab that the checked-out branch can be merged into. */
+  devTargets: string[]
 }
 
 /** `added` and `removed` count lines, and are null for a binary file. */
@@ -113,6 +115,10 @@ declare module 'orca' {
     'repo.switch': { input: { key: string; repo: string; branch: string }; output: { done: true } }
     /** Fetches, then moves the checked-out branch forward to origin's. Never merges. */
     'repo.pull': { input: { key: string; repo: string; branch: string }; output: { done: true } }
+    /** Merges the release branch into the checked-out branch, without pushing. A conflict changes nothing. */
+    'repo.getLatest': { input: { key: string; repo: string; branch: string }; output: { message: string } }
+    /** Merges the branch, as GitLab has it, into a dev branch and pushes that. Never touches the repo's files. */
+    'repo.mergeToDev': { input: { key: string; repo: string; branch: string; dev: string }; output: { message: string } }
     'repo.openFile': { input: { repo: string; path: string }; output: { done: true } }
     'repo.openTerminal': { input: { repo: string }; output: { done: true } }
     'ticket.get': { input: { key: string }; output: TicketView }

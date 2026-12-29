@@ -36,6 +36,8 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
       'repo.diff': ({ path }) => ({ diff: `@@ diff of ${path}`, isCut: path.endsWith('service.go') }),
       'repo.switch': async (input) => { await options.hold; return act('switch', input) },
       'repo.pull': (input) => act('pull', input),
+      'repo.getLatest': (input) => { act('getLatest', input); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
+      'repo.mergeToDev': (input) => { act('mergeToDev', input); return { message: 'Merged into feature/APP-179-dev and pushed.' } },
       'repo.openFile': (input) => act('openFile', input),
       'repo.openTerminal': (input) => act('openTerminal', input),
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
@@ -392,5 +394,58 @@ test('offers the other ticket branch of an open repo that is on one of them', as
   await view.press({ text: 'two', type: 'Button' })
   await view.press({ text: 'Switch to APP-179-dev' })
   assert.deepEqual(s.acts, [['switch', { key: 'APP-179', repo: 'two', branch: 'feature/APP-179-dev' }]])
+  await view.unmount()
+})
+test('gets the latest for a checked-out branch, says what it did, and reads the ticket again', async () => {
+  const s = start({ branch: BRANCH })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Get latest' })
+  assert.deepEqual(s.acts, [['getLatest', { key: 'APP-179', repo: 'web-app', branch: BRANCH }]])
+  assert.ok(view.find({ text: 'Merged 3 commits from main. Not pushed yet.' }))
+  assert.equal(s.asked.length, 2)
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'billing-service', type: 'Button' })
+  assert.equal(view.find({ text: 'Merged 3 commits from main. Not pushed yet.' }), null)
+  assert.equal(view.find({ text: 'Get latest' }), null)
+  await view.unmount()
+})
+const DEV = 'feature/APP-179-dev'
+const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { devTargets: [DEV] })] })
+test('merges to dev only after a second press', async () => {
+  const s = start({ branch: BRANCH, ticket: withDev })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Merge to APP-179-dev' })
+  assert.deepEqual(s.acts, [])
+  assert.ok(view.find({ label: 'Push to APP-179-dev?' }))
+  await view.press({ text: 'Merge and push' })
+  assert.deepEqual(s.acts, [['mergeToDev', { key: 'APP-179', repo: 'web-app', branch: BRANCH, dev: DEV }]])
+  assert.ok(view.find({ text: 'Merged into feature/APP-179-dev and pushed.' }))
+  assert.equal(view.find({ text: 'Merge and push' }), null)
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('forgets a merge to dev that was cancelled or whose repo was closed', async () => {
+  const s = start({ branch: BRANCH, ticket: withDev })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Merge to APP-179-dev' })
+  await view.press({ text: 'Cancel' })
+  assert.equal(view.find({ text: 'Merge and push' }), null)
+  await view.press({ text: 'Merge to APP-179-dev' })
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(view.find({ text: 'Merge and push' }), null)
+  assert.deepEqual(s.acts, [])
+  await view.unmount()
+})
+test('says why a merge to dev was refused, and offers it again', async () => {
+  const view = await start({ branch: BRANCH, ticket: withDev, actError: 'not merged: conflicts in a.go' }).view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Merge to APP-179-dev' })
+  await view.press({ text: 'Merge and push' })
+  assert.ok(view.find({ text: 'not merged: conflicts in a.go' }))
+  assert.ok(view.find({ text: 'Merge to APP-179-dev' }))
   await view.unmount()
 })

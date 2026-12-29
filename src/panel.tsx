@@ -27,6 +27,10 @@ const changes = atom<BranchChanges[] | null>(null)
 const openFile = atom<{ branch: string; path: string } | null>(null)
 const diff = atom<{ diff: string; isCut: boolean } | null>(null)
 const repoFailure = atom<string | null>(null)
+/** What the last action did. */
+const repoNotice = atom<string | null>(null)
+/** The dev branch that a second press merges into and pushes. */
+const devToConfirm = atom<string | null>(null)
 /** An action is changing files, so no other may start. */
 const isActing = atom(false)
 const failure = atom<string | null>(null)
@@ -71,6 +75,8 @@ function showRepo(name: string | null): void {
   set(openFile, null)
   set(diff, null)
   set(repoFailure, null)
+  set(repoNotice, null)
+  set(devToConfirm, null)
 }
 
 /** Runs `ask`, and drops its answer when another repo or file was opened meanwhile. */
@@ -107,12 +113,18 @@ function showFile(branch: string, path: string): Promise<void> {
 }
 
 /** Runs an action on the open repo; `isChange`: it alters the repo, so everything is read again. */
-async function act(action: () => Promise<unknown>, isChange: boolean): Promise<void> {
+async function act(action: () => Promise<{ message: string } | { done: true }>, isChange: boolean): Promise<void> {
   if (read(isActing)) return
   set(isActing, true)
+  set(repoNotice, null)
+  set(devToConfirm, null)
   let isDone = false
   // Noted here, as the answer is not shown when the repo was closed meanwhile.
-  await askRepo(() => action().then(() => { isDone = true }), () => {})
+  await askRepo(async () => {
+    const answer = await action()
+    isDone = true
+    return answer
+  }, (answer) => set(repoNotice, 'message' in answer ? answer.message : null))
   set(isActing, false)
   if (isDone && isChange) await load()
 }
@@ -125,6 +137,11 @@ const switchTo = (key: string, repo: string, branch: string) => {
 }
 const pull = (key: string, repo: string, branch: string) =>
   act(() => plugin.request('repo.pull', { key, repo, branch }, changeOptions), true)
+
+const getLatest = (key: string, repo: string, branch: string) =>
+  act(() => plugin.request('repo.getLatest', { key, repo, branch }, changeOptions), true)
+const mergeToDev = (key: string, repo: string, branch: string, dev: string) =>
+  act(() => plugin.request('repo.mergeToDev', { key, repo, branch, dev }, changeOptions), true)
 
 function open(key: string | null): Promise<void> {
   set(selected, key)
@@ -407,6 +424,15 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
       {current?.name && canPull ? (
         <Button size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={() => pull(ticketKey, repo.name, current.name ?? '')}>Pull</Button>
       ) : null}
+      {current?.name && repo.stage !== 'merged' ? (
+        <Button size="sm" variant="outline" disabled={isBusy} tooltip="Merge the release branch into this one"
+          onPress={() => getLatest(ticketKey, repo.name, current.name ?? '')}>Get latest</Button>
+      ) : null}
+      {repo.devTargets.map((dev) => (
+        <Button key={dev} size="sm" variant="outline" disabled={isBusy} onPress={() => set(devToConfirm, dev)}>
+          {`Merge to ${shortBranch(dev)}`}
+        </Button>
+      ))}
       {repo.checkout === 'not-cloned' ? null : (
         <Button size="sm" variant="outline" icon="terminal" disabled={isBusy}
           onPress={() => act(() => plugin.request('repo.openTerminal', { repo: repo.name }), false)}>Terminal</Button>
@@ -415,10 +441,28 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
   )
 }
 
+function ConfirmDev({ repo, ticketKey }: { repo: RepoView; ticketKey: string }) {
+  const dev = read(devToConfirm)
+  const branch = repo.currentBranch
+  if (dev === null || branch === null) return null
+  return (
+    <Callout tone="warning" title={`Push to ${shortBranch(dev)}?`}>
+      <Stack gap="sm">
+        <Text size="xs">{`Merges ${shortBranch(branch)}, as GitLab has it, into ${dev} and pushes that. Your files stay as they are.`}</Text>
+        <Row gap="sm">
+          <Button size="sm" variant="solid" tone="accent" onPress={() => mergeToDev(ticketKey, repo.name, branch, dev)}>Merge and push</Button>
+          <Button size="sm" variant="ghost" onPress={() => set(devToConfirm, null)}>Cancel</Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
 function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch: boolean; ticketKey: string }) {
   const value = read(changes)
   const file = read(openFile)
   const error = read(repoFailure)
+  const notice = read(repoNotice)
   const openMrs = repo.branches.flatMap((branch) => branch.mrs).filter((mr) => mr.state === 'open')
   const newMrs = repo.branches.flatMap(({ name, createMrUrl }) => (createMrUrl ? [{ name, url: createMrUrl }] : []))
   const isWaiting = hasBranch && !error && (file ? read(diff) === null : value === null)
@@ -436,6 +480,9 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
           ))}
           <RepoActions repo={repo} ticketKey={ticketKey} />
         </Box>
+        <ConfirmDev repo={repo} ticketKey={ticketKey} />
+        {read(isActing) ? <Spinner label="Working" /> : null}
+        {notice ? <Text size="xs" tone="success">{notice}</Text> : null}
         {error ? <Text size="xs" tone="danger">{error}</Text> : null}
         {isWaiting ? <Spinner label="Reading changes" /> : null}
         {hasBranch ? null : <Text size="xs" muted>No local branch, so there are no changes to show.</Text>}

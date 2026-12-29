@@ -22,6 +22,8 @@ export type GitRepo = {
   dirty: boolean
   /** Only this ticket's branches. */
   branches: GitBranch[]
+  /** Its dev branches on origin, as of the last fetch. */
+  devBranches: string[]
   /** The person's newest commit on those branches. */
   lastOwn: { at: number; subject: string } | null
 }
@@ -158,16 +160,19 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
 
   const dates = [...local.map((branch) => branch.lastCommitAt), ...elsewhere.flatMap((mr) => mr.committedAt ?? [])]
   const lastCommitAt = dates.length > 0 ? Math.max(...dates) : null
+  const current = git?.currentBranch ?? null
+  const canMergeToDev = git && current !== null && !git.devBranches.includes(current) && local.some((branch) => branch.name === current)
   const view: RepoView = {
     name,
     ignored: input.record.ignoreRepos.includes(name),
     checkout: checkoutOf(git),
-    currentBranch: git?.currentBranch ?? null,
+    currentBranch: current,
     stage,
     lastCommitAt,
     lastCommitUncertain: branches.some((branch) => branch.sync?.kind === 'fetch-needed'),
     stalled: !isMerged && lastCommitAt !== null && input.now - lastCommitAt > STALLED_AFTER_MS,
-    branches
+    branches,
+    devTargets: canMergeToDev ? git.devBranches : []
   }
 
   const needs: Need[] = []

@@ -2,7 +2,7 @@
 import { realpath } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { fetchOrigin, findRepos, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
+import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 import { readMrs, type Get } from './gitlab'
 import type { Config } from './config'
 import type { TicketKeys } from './keys'
@@ -112,8 +112,8 @@ async function findRepo({ root }: Config, repo: string): Promise<string> {
 async function findBranches(config: Config, text: string, repo: string) {
   const key = requireKey(config.keys, text)
   const path = await findRepo(config, repo)
-  const { branches } = await readRepo(path, key, config)
-  return { key, path, names: branches.map((branch) => branch.name) }
+  const { branches, devBranches } = await readRepo(path, key, config)
+  return { key, path, names: branches.map((branch) => branch.name), devBranches }
 }
 
 /** The repo's path, once `branch` is known to be one of the ticket's. */
@@ -176,6 +176,17 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('repo.pull', async (input) => {
     await pullBranch(await requireBranch(await deps.loadConfig(), input), input.branch)
     return DONE
+  })
+  orca.panels.handle('repo.getLatest', async (input) => {
+    const config = await deps.loadConfig()
+    return { message: await getLatest(await requireBranch(config, input), input.branch, config.releaseBranch) }
+  })
+  orca.panels.handle('repo.mergeToDev', async (input) => {
+    const config = await deps.loadConfig()
+    const path = await requireBranch(config, input)
+    const { key, devBranches } = await findBranches(config, input.key, input.repo)
+    if (!devBranches.includes(input.dev)) throw new Error(`${input.dev} is not a dev branch of ${key}`)
+    return { message: await mergeToDev(path, input.branch, input.dev) }
   })
   orca.panels.handle('repo.openFile', async ({ repo, path }) => {
     await openFile(orca, await deps.loadConfig(), repo, path)
