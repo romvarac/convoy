@@ -15,10 +15,10 @@ updates only what git knows of GitLab (`origin/*`).
 
 ## Add it to Orca
 
-Current version: [v0.1.4](https://github.com/romvarac/convoy/releases/tag/v0.1.4)
+Current version: [v0.1.5](https://github.com/romvarac/convoy/releases/tag/v0.1.5)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.4
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.5
 ```
 
 Convoy runs its own code as your user, and reads your Orca projects, workspaces and terminals. So Orca

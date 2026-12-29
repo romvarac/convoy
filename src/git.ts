@@ -32,30 +32,44 @@ export async function findRepos(root: string): Promise<string[]> {
 type Ref = { name: string; sha: string; at: number }
 
 /**
- * Settings that make git run a program or change how it connects. Those in the person's global
- * settings are theirs, but a repo folder copied from someone else brings its own.
+ * The names of the settings a repo brings itself, included files too. The person's global settings
+ * are theirs to trust, but a repo folder copied from someone else may hold harmful ones.
  */
-const RUNS_ON_STATUS = /^filter\.[^]*\.(clean|process)$/
-const RUNS_ON_FETCH =
-  /^(core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|(credential|protocol|url)\.[^]*|remote\.[^]*\.(uploadpack|vcs))$/
-
-async function refuseOwnSettings(path: string, runs: RegExp, action: string): Promise<void> {
+async function ownSettings(path: string): Promise<string[]> {
   const out = await run('git', ['config', '--includes', '--show-scope', '--name-only', '--null', '--list'], path)
   const fields = out.split('\0')
-  // Scope and name alternate. `[^]` rather than `.`, as a name can hold line separators.
-  const found = fields.find((name, index) => index % 2 === 1 && ['local', 'worktree'].includes(fields[index - 1]) && runs.test(name))
-  if (found) throw new Error(`not ${action}, as its own git settings can run a program (${JSON.stringify(found)})`)
+  // Scope and name alternate.
+  return fields.filter((_, index) => index % 2 === 1 && ['local', 'worktree'].includes(fields[index - 1]))
 }
 
+// `[^]` rather than `.` in both, as a name can hold line separators.
+const RUNS_ON_STATUS = /^filter\.[^]*\.(clean|process)$/
+/**
+ * A list of what is allowed, as fetching connects and signs in: other settings can start programs,
+ * send the sign-in through a proxy or turn off certificate checks, and git keeps adding more.
+ */
+const SAFE_ON_FETCH = new RegExp(`^(${[
+  '(branch|submodule|extensions|push|pull|rebase|user|lfs)\\.[^]*',
+  'core\\.(bare|filemode|ignorecase|precomposeunicode|symlinks|longpaths|autocrlf|eol|safecrlf|logallrefupdates|repositoryformatversion)',
+  // Overridden on every call.
+  'core\\.(hookspath|fsmonitor)',
+  'remote\\.[^]*\\.(url|pushurl|fetch|prune|tagopt|gh-resolved|glab-resolved[a-z-]*)',
+  'fetch\\.prune',
+  // What they include is in the list as well.
+  'include\\.path|includeif\\.[^]*\\.path'
+].join('|')})$`)
+
 async function readStatus(path: string): Promise<string> {
-  await refuseOwnSettings(path, RUNS_ON_STATUS, 'read')
+  const filter = (await ownSettings(path)).find((name) => RUNS_ON_STATUS.test(name))
+  if (filter) throw new Error(`not read, as its own git settings run a program (${JSON.stringify(filter)})`)
   // Looking inside submodules would apply their settings, which were not checked.
   return run('git', ['status', '--porcelain', '--ignore-submodules=dirty'], path)
 }
 
 /** Updates `origin/*` only, whatever refspec the repo sets: that could write to its branches. */
 export async function fetchOrigin(path: string): Promise<void> {
-  await refuseOwnSettings(path, RUNS_ON_FETCH, 'fetched')
+  const unsafe = (await ownSettings(path)).find((name) => !SAFE_ON_FETCH.test(name))
+  if (unsafe) throw new Error(`not fetched, as its own git settings have ${JSON.stringify(unsafe)}, which may be unsafe`)
   await run('git', [
     'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance',
     // Empty: otherwise the repo's own refspec is applied as well.

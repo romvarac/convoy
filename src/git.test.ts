@@ -185,7 +185,8 @@ test('fetching ignores a refspec that would overwrite local branches', async () 
   assert.equal(git(path, ['rev-parse', BRANCH]), before)
 })
 for (const setting of ['core.sshCommand', 'core.gitProxy', 'core.askPass', 'core.alternateRefsCommand', 'credential.helper',
-  'credential.https://x.helper', 'remote.origin.uploadpack', 'remote.origin.vcs', 'protocol.ext.allow', 'url.ext::x.insteadOf']) {
+  'credential.https://x.helper', 'remote.origin.uploadpack', 'remote.origin.vcs', 'protocol.ext.allow', 'url.ext::x.insteadOf',
+  'http.proxy', 'http.sslVerify', 'http.sslCAInfo', 'http.https://x/.sslVerify', 'remote.origin.proxy', 'hook.x.command', 'some.newSetting']) {
   test(`does not fetch in a repo whose own settings have ${setting}`, async () => {
     const { root, path } = behind()
     const { ran, script } = trap(root)
@@ -200,4 +201,12 @@ test('does not run a remote address that is a command', async () => {
   git(path, ['remote', 'set-url', 'origin', `ext::${script}`])
   await assert.rejects(fetchOrigin(path))
   assert.equal(existsSync(ran), false)
+})
+test('fetches in a repo with everyday settings of its own', async () => {
+  const { path, newest } = behind()
+  for (const [name, value] of [['branch.x.vscode-merge-base', 'origin/master'], ['core.hooksPath', '.husky'], ['push.autoSetupRemote', 'true'],
+    ['remote.origin.pushurl', 'git@gitlab.example.com:g/x.git'], ['remote.origin.glab-resolved-head', 'x'], ['extensions.worktreeConfig', 'true'],
+    ['submodule.x.active', 'true']]) git(path, ['config', name, value])
+  await fetchOrigin(path)
+  assert.equal(git(path, ['rev-parse', `origin/${BRANCH}`]), newest)
 })
