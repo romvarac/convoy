@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { readMrs as readMrsWith, retryUnreached, type Get } from './gitlab'
+import { readMrs as readMrsWith, readPipeline, retryUnreached, type Get } from './gitlab'
 import { ticketKeys } from './keys'
 
 const readMrs = (key: string, local: { project: string; branch: string }[], get: Get) =>
@@ -147,4 +147,18 @@ test('does not repeat a question GitLab refused', async () => {
   const { calls, get } = failing('403 Forbidden')
   await assert.rejects(get('x'), /^Error: 403 Forbidden$/)
   assert.equal(calls.length, 1)
+})
+test('reads the pipeline of the newest commit on a branch', async () => {
+  const asked: string[] = []
+  const read = (answer: unknown) => readPipeline(async (path) => {
+    asked.push(path)
+    if (answer instanceof Error) throw answer
+    return answer
+  }, 'gitlab.example.com', 'g/svc', 'feature/x-dev')
+  const url = 'https://gitlab.example.com/g/svc/-/pipelines/5'
+  assert.deepEqual(await read({ last_pipeline: { status: 'manual', web_url: url } }), { status: 'manual', url })
+  assert.deepEqual(asked, ['projects/g%2Fsvc/repository/commits/feature%2Fx-dev'])
+  assert.deepEqual(await read({ last_pipeline: null }), { status: 'none', url: null })
+  assert.deepEqual(await read(new Error('404')), { status: 'unknown', url: null })
+  assert.deepEqual(await read({ last_pipeline: { status: 'success', web_url: 'https://elsewhere.example.com/5' } }), { status: 'unknown', url: null })
 })

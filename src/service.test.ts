@@ -41,7 +41,7 @@ function setup(branches: Record<string, string>, options: { workspaces?: string[
 test('lists tickets newest first without calling GitLab', async () => {
   const { calls, start } = setup({ a: 'feature/APP-1', b: 'feature/APP-1-y', c: 'master' })
   const answer = await (await start()).request('tickets.list')
-  assert.deepEqual(answer, { problems: [], olderCount: 0, tickets: [{ key: 'APP-1', repoCount: 2, latestRepo: 'a', stalled: false, lastCommitAt: Date.parse('2026-12-29T03:00:00Z') }] })
+  assert.deepEqual(answer, { problems: [], olderCount: 0, tickets: [{ key: 'APP-1', name: 'y', repoCount: 2, latestRepo: 'a', stalled: false, lastCommitAt: Date.parse('2026-12-29T03:00:00Z') }] })
   assert.deepEqual(calls, [])
 })
 test('answers one ticket from git and GitLab', async () => {
@@ -169,4 +169,16 @@ test('lists only tickets with a commit in the last 6 weeks, and counts the older
 test('does not push to a branch that is set as the dev branch of the repo', async () => {
   const worker = await setup({ shared: 'feature/APP-1' }).start()
   await assert.rejects(() => worker.request('repo.push', { key: 'APP-1', repo: 'shared', branch: 'feature/APP-1' }), /is itself a dev branch/)
+})
+test('names a ticket as most of its branches do', async () => {
+  const s = setup({ a: 'feature/APP-1-odd', b: 'feature/APP-1-checkout-page', c: 'feature/APP-1-checkout-page', d: 'feature/APP-1', e: 'feature/APP-1-dev', f: 'feature/APP-2' })
+  const { tickets } = await (await s.start()).request('tickets.list')
+  assert.deepEqual(Object.fromEntries(tickets.map(({ key, name }) => [key, name])), { 'APP-1': 'checkout page', 'APP-2': '' })
+})
+test('asks GitLab for the pipeline of the dev branch that is offered first', async () => {
+  const s = setup({ a: 'feature/APP-1', b: 'feature/APP-1' })
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/shop-dev', 'HEAD'], { cwd: join(s.config.root, 'a') })
+  const ticket = await (await s.start()).request('ticket.get', { key: 'APP-1' })
+  assert.deepEqual(s.calls.filter((path) => path.includes('/commits/')), ['projects/g%2Fa/repository/commits/shop-dev'])
+  assert.deepEqual(ticket.repos.map(({ devMerge }) => devMerge?.pipeline?.status), ['unknown', undefined])
 })

@@ -67,7 +67,7 @@ test('lists ticket keys with the newest commit for each', async () => {
   const { path } = clone()
   git(path, ['checkout', '-q', '-b', 'feature/APP-179-dev'])
   commit(path, 'later', '2026-12-29T00:00:00Z')
-  assert.deepEqual(await readBranchKeys(path, OPTIONS.keys), [{ key: 'APP-179', lastCommitAt: Date.parse('2026-12-29T00:00:00Z') }])
+  assert.deepEqual(await readBranchKeys(path, OPTIONS.keys), [{ key: 'APP-179', lastCommitAt: Date.parse('2026-12-29T00:00:00Z'), names: ['x'] }])
 })
 
 /** A command that leaves a file behind, so a test can see whether git ran it. */

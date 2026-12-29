@@ -13,6 +13,7 @@ Convoy changes a repo, or GitLab, only when you press one of these:
   nothing, and refuses when the repo has uncommitted files or the branch is behind GitLab.
   **Get latest for all** does this in every repo that has the ticket branch checked out, after you confirm.
 - **Push** sends your ticket branch to GitLab. It never forces, and refuses when GitLab has commits you do not.
+  **Push all** does this for every branch of the ticket with something to push, after you confirm.
 - **Merge to …dev** also **changes GitLab**. After you confirm, it merges the ticket branch,
   as GitLab has it, into a dev branch and pushes that. Your files and checked-out branch stay as they are.
   Any branch on GitLab whose name ends in `dev` or `-test` counts, unless you set one for the repo. Those
@@ -31,10 +32,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.4.1](https://github.com/romvarac/convoy/releases/tag/v0.4.1)
+Current version: [v0.5.0](https://github.com/romvarac/convoy/releases/tag/v0.5.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.4.1
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.5.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -66,7 +67,8 @@ Then fill in Settings → Plugins → Convoy:
 - **"12 commits behind main"** counts what Get latest would merge, as of your last fetch.
 - **"3 commits not in …dev"** compares your local branch with the most recently used dev branch, as of your last
   fetch. Merging the release branch in counts as one commit.
-- **The ticket list** has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.
+- **"dev CI passed"** is about the newest commit on that dev branch, whoever pushed it.
+- **The ticket list** names a ticket after the words that follow the key in most of its branch names, and has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.
 - **Stalled** means no commit for more than 3 days.
 - **`?`** means GitLab could not be read or has not decided yet. It is never shown as "no MR".
 

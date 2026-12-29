@@ -4,8 +4,8 @@ import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES, sampleRepo } from './fixture
 import * as panel from './panel'
 import type { TicketRecord, TicketView } from './protocol'
 
-const LIST = [{ key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
-  { key: 'OPS-33', repoCount: 1, lastCommitAt: 0, latestRepo: 'reports', stalled: true }]
+const LIST = [{ key: 'APP-179', name: '', repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
+  { key: 'OPS-33', name: 'sales reports', repoCount: 1, lastCommitAt: 0, latestRepo: 'reports', stalled: true }]
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
@@ -38,7 +38,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
       'repo.pull': (input) => act('pull', input),
       'repo.getLatest': async (input) => { await options.hold; act('getLatest', input); if (input.repo === options.failFor) throw new Error('not merged: main conflicts in a.go'); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
       'repo.mergeToDev': (input) => { act('mergeToDev', input); return { message: 'Merged into feature/APP-179-dev and pushed.' } },
-      'repo.push': (input) => { act('push', input); return { message: 'Pushed 2 commits.' } },
+      'repo.push': (input) => { act('push', input); if (input.repo === options.failFor) throw new Error('not pushed: protected'); return { message: 'Pushed 2 commits.' } },
       'repo.openFile': (input) => act('openFile', input),
       'repo.openTerminal': (input) => act('openTerminal', input),
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
@@ -50,7 +50,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
 test('lists tickets when the workspace has none, and opens one', async () => {
   const s = start({ branch: 'master' })
   const view = await s.view
-  assert.ok(view.find({ label: 'OPS-33' }))
+  assert.ok(view.find({ label: 'OPS-33 · sales reports' }))
   assert.deepEqual(s.asked, [])
   await view.press({ label: 'APP-179' })
   assert.deepEqual(s.asked, ['APP-179'])
@@ -70,7 +70,7 @@ test('follows the workspace to another ticket but not on every workspace event',
   const context = (branch: string) => ({ context: { workspaceId: 'w', branch, displayName: 'w', terminals: [] } })
   await view.press({ text: 'All tickets' })
   await view.emit('workspace.changed', context('feature/APP-102-long'))
-  assert.ok(view.find({ label: 'OPS-33' }), 'stays on the list the person chose')
+  assert.ok(view.find({ label: 'OPS-33 · sales reports' }), 'stays on the list the person chose')
   await view.emit('workspace.changed', context('feature/APP-179-x'))
   assert.deepEqual(s.asked, ['APP-102', 'APP-179'])
   await view.unmount()
@@ -126,7 +126,7 @@ test('a slow answer for a ticket the person left is dropped', async () => {
   await tick()
   acts.push(view.press({ text: 'All tickets' }))
   await tick()
-  acts.push(view.press({ label: 'OPS-33' }))
+  acts.push(view.press({ label: 'OPS-33 · sales reports' }))
   await tick()
   finishSlow({ ...SAMPLE, next: 'stale answer' })
   await Promise.all(acts)
@@ -185,7 +185,7 @@ test('names the repos that could not be fetched, until the next ticket', async (
   await view.press({ text: 'Fetch' })
   assert.ok(view.find({ text: 'web-app: timed out' }))
   await view.press({ text: 'All tickets' })
-  await view.press({ label: 'OPS-33' })
+  await view.press({ label: 'OPS-33 · sales reports' })
   assert.equal(view.find({ text: 'web-app: timed out' }), null)
   await view.unmount()
 })
@@ -211,7 +211,7 @@ test('reads the open ticket again when a setting changes, and stays on it', asyn
   const s = start({ branch: 'feature/APP-179-x' })
   const view = await s.view
   await view.press({ text: 'All tickets' })
-  await view.press({ label: 'OPS-33' })
+  await view.press({ label: 'OPS-33 · sales reports' })
   await settings.set('releaseBranch', 'develop')
   await view.settled()
   assert.deepEqual(s.asked, ['APP-179', 'OPS-33', 'OPS-33'])
@@ -400,7 +400,7 @@ test('gets the latest for a checked-out branch, says what it did, and reads the 
   await view.unmount()
 })
 const DEV = 'feature/APP-179-dev'
-const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: 'master', checkout: 'other-branch', devMerge: { branch: BRANCH, missing: 3, targets: [{ name: DEV, lastCommitAt: NOW - 2 * 3_600_000 }, { name: 'feature/OPS-3-dev', lastCommitAt: 0 }] } })] })
+const withDev = () => ({ ...SAMPLE, repos: [sampleRepo('web-app', { currentBranch: 'master', checkout: 'other-branch', devMerge: { branch: BRANCH, missing: 3, pipeline: { status: 'failed', url: 'https://gitlab.example.com/p/1' }, targets: [{ name: DEV, lastCommitAt: NOW - 2 * 3_600_000 }, { name: 'feature/OPS-3-dev', lastCommitAt: 0 }] } })] })
 test('merges to dev only after a second press', async () => {
   const s = start({ branch: BRANCH, ticket: withDev })
   const view = await s.view
@@ -456,7 +456,7 @@ test('offers the dev branch in use first, and the others after one more press', 
 })
 test('has no button for other dev branches when there is only one', async () => {
   const [web] = withDev().repos
-  const one = { ...web, devMerge: { branch: BRANCH, missing: 3, targets: [{ name: DEV, lastCommitAt: NOW }] } }
+  const one = { ...web, devMerge: { branch: BRANCH, missing: 3, pipeline: { status: 'failed', url: 'https://gitlab.example.com/p/1' }, targets: [{ name: DEV, lastCommitAt: NOW }] } }
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [one] }) }).view
   await view.press({ text: 'web-app', type: 'Button' })
   assert.ok(view.find({ text: 'Merge to APP-179-dev' }))
@@ -481,14 +481,14 @@ test('says why there is nothing to press when a branch cannot be pushed', async 
     const view = await start({ branch: BRANCH, ticket: withSync(sync) }).view
     await view.press({ text: 'web-app', type: 'Button' })
     assert.equal(view.find({ text, type: 'Button' })?.props.disabled, true)
-    assert.equal(view.findAll({ text: /push/i, type: 'Button' }).length, 1)
+    assert.equal(view.findAll({ text: /^(push(?! all)|nothing to push)/i, type: 'Button' }).length, 1)
     await view.unmount()
   }
 })
 test('has no push button once the work is merged', async () => {
   const view = await start({ branch: BRANCH, ticket: withSync({ kind: 'counts', ahead: 2, behind: 0 }, { stage: 'merged' }) }).view
   await view.press({ text: 'web-app', type: 'Button' })
-  assert.equal(view.find({ text: /push/i, type: 'Button' }), null)
+  assert.equal(view.find({ text: /^(push(?! all)|nothing to push)/i, type: 'Button' }), null)
   await view.unmount()
 })
 test('shows on the card whether dev has the work', async () => {
@@ -519,7 +519,8 @@ test('gets the latest in every repo on its ticket branch after a second press, a
   await view.press({ text: 'Get latest for all' })
   assert.deepEqual(s.acts, [])
   assert.ok(view.find({ label: 'Get latest in 2 repos?' }))
-  assert.ok(view.find({ text: 'one, two' }))
+  assert.ok(view.find({ text: 'one' }))
+  assert.ok(view.find({ text: 'two' }))
   assert.ok(view.find({ text: 'Left out, as they are not on a ticket branch: three, dev' }))
   await view.press({ text: 'Update 2 repos' })
   assert.deepEqual(s.acts, [['getLatest', { key: 'APP-179', repo: 'one', branch: BRANCH }], ['getLatest', { key: 'APP-179', repo: 'two', branch: BRANCH }]])
@@ -556,5 +557,44 @@ test('shows which repo is being updated, and lets no other action start', async 
   release()
   await pressed
   assert.equal(s.acts.length, 2)
+  await view.unmount()
+})
+test('shows how the dev pipeline went, and opens it', async () => {
+  const s = start({ branch: BRANCH, ticket: withDev })
+  const view = await s.view
+  assert.equal(view.find({ text: 'dev CI failed', type: 'Badge' })?.props.tone, 'danger')
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Open dev CI' })
+  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/p/1' }])
+  await view.unmount()
+})
+const withPushes = () => {
+  const of = (name: string, sync: object, over: object = {}) => {
+    const repo = sampleRepo(name, over)
+    return { ...repo, branches: [{ ...repo.branches[0], sync, ...('isDev' in over ? { isDev: true } : {}) } as typeof repo.branches[0]] }
+  }
+  const ahead = { kind: 'counts', ahead: 2, behind: 0 }
+  return { ...SAMPLE, repos: [of('one', ahead), of('two', { kind: 'not-pushed' }), of('level', { kind: 'counts', ahead: 0, behind: 0 }),
+    of('apart', { kind: 'counts', ahead: 1, behind: 1 }), of('hidden', ahead, { ignored: true }), of('done', ahead, { stage: 'merged' }), of('dev', ahead, { isDev: true })] }
+}
+test('pushes every ticket branch with something to push after a second press, and says how each went', async () => {
+  const s = start({ branch: BRANCH, ticket: withPushes, failFor: 'two' })
+  const view = await s.view
+  await view.press({ text: 'Push all' })
+  assert.deepEqual(s.acts, [])
+  assert.ok(view.find({ label: 'Push 2 repos?' }))
+  assert.ok(view.find({ text: 'one: 2 commits' }))
+  assert.ok(view.find({ text: 'two: new branch' }))
+  assert.ok(view.find({ text: 'Left out, as GitLab has other commits: apart' }))
+  await view.press({ text: 'Push 2 repos' })
+  assert.deepEqual(s.acts, [['push', { key: 'APP-179', repo: 'one', branch: BRANCH }], ['push', { key: 'APP-179', repo: 'two', branch: BRANCH }]])
+  assert.ok(view.find({ label: '1 of 2 repos pushed' }))
+  assert.ok(view.find({ text: 'two: not pushed: protected' }))
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('has nothing to press for all when nothing is left to push', async () => {
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) }).view
+  assert.equal(view.find({ text: 'Push all' })?.props.disabled, true)
   await view.unmount()
 })

@@ -39,8 +39,11 @@ export type BranchView = {
 /** A branch on GitLab, as of the last fetch, that tickets are merged into for testing. */
 export type DevBranch = { name: string; lastCommitAt: number }
 
-/** `missing`: how many commits of `branch` the first target lacks. */
-export type DevMerge = { branch: string; targets: DevBranch[]; missing: number }
+/** Of the newest commit on a branch. `status` is GitLab's, or `none` or `unknown` as for a merge request. */
+export type Pipeline = { status: string; url: string | null }
+
+/** `missing`: how many commits of `branch` the first target lacks. `pipeline` is that target's. */
+export type DevMerge = { branch: string; targets: DevBranch[]; missing: number; pipeline: Pipeline | null }
 
 export type RepoView = {
   name: string
@@ -106,6 +109,8 @@ export const LISTED_WEEKS = 6
 
 export type TicketListItem = {
   key: string
+  /** From its branch names; empty when they have only the key. */
+  name: string
   repoCount: number
   lastCommitAt: number
   latestRepo: string

@@ -26,3 +26,8 @@ test('rejects text that is not exactly one key', () => {
   assert.equal(keys.parse(' app-179 '), 'APP-179')
   assert.equal(keys.parse('../../APP-179'), null)
 })
+test('reads the name of a ticket from what follows its key', () => {
+  assert.equal(keys.nameIn('feature/APP-179-checkout-page'), 'checkout page')
+  assert.equal(keys.nameIn('OPS-3-APP-9_new__page/v2'), 'new page v2')
+  assert.equal(keys.nameIn('feature/APP-179'), '')
+})

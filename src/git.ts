@@ -200,12 +200,17 @@ export async function readRepo(
   }
 }
 
-export async function readBranchKeys(path: string, keys: TicketKeys): Promise<{ key: string; lastCommitAt: number }[]> {
-  const newest = new Map<string, number>()
+export async function readBranchKeys(path: string, keys: TicketKeys): Promise<{ key: string; lastCommitAt: number; names: string[] }[]> {
+  const newest = new Map<string, { lastCommitAt: number; names: string[] }>()
   for (const ref of await readRefs(path, LOCAL)) {
-    for (const key of keys.findIn(ref.name)) newest.set(key, Math.max(ref.at, newest.get(key) ?? 0))
+    // The name of a dev branch says how it is used, not what the ticket is about.
+    const name = isDevName(ref.name) ? '' : keys.nameIn(ref.name)
+    for (const key of keys.findIn(ref.name)) {
+      const seen = newest.get(key) ?? { lastCommitAt: 0, names: [] }
+      newest.set(key, { lastCommitAt: Math.max(ref.at, seen.lastCommitAt), names: name ? [...seen.names, name] : seen.names })
+    }
   }
-  return [...newest].map(([key, lastCommitAt]) => ({ key, lastCommitAt }))
+  return [...newest].map(([key, found]) => ({ key, ...found }))
 }
 
 // No renames: a renamed file shows as deleted and new. A repo's own diff programs never run.

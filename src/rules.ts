@@ -1,6 +1,6 @@
 // Turns what git and GitLab said into what the panel shows. No I/O here.
 import type { TicketKeys } from './keys'
-import type { BranchView, MrView, NeedView, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView, DevBranch } from './protocol'
+import type { BranchView, MrView, NeedView, Pipeline, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView, DevBranch } from './protocol'
 
 export const STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000
 
@@ -66,6 +66,8 @@ export type TicketInput = {
   searchFailure: string | null
   /** Why reading one project failed, by GitLab path. */
   projectFailures: Record<string, string>
+  /** Of the dev branch each project offers first, by GitLab path. */
+  devPipelines: Record<string, Pipeline>
   record: TicketRecord
   problems: string[]
 }
@@ -136,12 +138,12 @@ function checkoutOf(git: GitRepo | undefined): RepoView['checkout'] {
   return git.branches.some((branch) => branch.name === git.currentBranch) ? 'ok' : 'other-branch'
 }
 
-function devMergeOf({ branches, currentBranch, devBranches }: GitRepo): RepoView['devMerge'] {
+function devMergeOf({ project, branches, currentBranch, devBranches }: GitRepo, pipelines: TicketInput['devPipelines']): RepoView['devMerge'] {
   const own = branches.filter(({ isDev }) => !isDev)
   // Of several, only the checked-out one is surely meant.
   const branch = own.length === 1 ? own[0] : own.find(({ name }) => name === currentBranch)
   if (!branch || branch.notInDev === null) return null
-  return { branch: branch.name, targets: devBranches, missing: branch.notInDev }
+  return { branch: branch.name, targets: devBranches, missing: branch.notInDev, pipeline: pipelines[project] ?? null }
 }
 
 function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: TicketInput) {
@@ -186,7 +188,7 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
     lastCommitUncertain: branches.some((branch) => branch.sync?.kind === 'fetch-needed'),
     stalled: !isMerged && lastCommitAt !== null && input.now - lastCommitAt > STALLED_AFTER_MS,
     branches,
-    devMerge: git && !isMerged ? devMergeOf(git) : null
+    devMerge: git && !isMerged ? devMergeOf(git, input.devPipelines) : null
   }
 
   const needs: Need[] = []

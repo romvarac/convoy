@@ -15,6 +15,8 @@ const CI_FACTS: Record<string, Fact> = {
   none: { text: 'no CI' },
   unknown: { text: 'CI ?' }
 }
+const ciFact = (status: string): Fact => CI_FACTS[status] ?? { text: `CI ${status.replaceAll('_', ' ')}`, tone: 'neutral' }
+
 const CONFLICT_FACTS: Record<MrView['conflict'], Fact[]> = {
   yes: [{ text: 'conflict', tone: 'danger' }],
   no: [],
@@ -44,7 +46,7 @@ function openMrFacts(mr: MrView, now: number): Fact[] {
   const days = Math.floor((now - mr.createdAt) / DAY_MS)
   return [
     { text: `!${mr.iid}${mr.draft ? ' draft' : ''}` },
-    CI_FACTS[mr.ci] ?? { text: `CI ${mr.ci.replaceAll('_', ' ')}`, tone: 'neutral' },
+    ciFact(mr.ci),
     ...CONFLICT_FACTS[mr.conflict],
     ...reviewFacts(mr.review),
     ...(days > 0 ? [{ text: `open ${days}d` }] : [])
@@ -80,6 +82,14 @@ export function devFact({ targets: [dev], missing }: DevMerge): Fact {
   if (missing === 0) return { text: `in ${name}`, tone: 'success' }
   return { text: `${countCommits(missing)} not in ${name}`, tone: 'neutral' }
 }
+
+/** Of the dev branch, so it is not mixed up with that of the merge request. */
+export function pipelineFact(status: string): Fact {
+  const fact = ciFact(status)
+  return { ...fact, text: status === 'none' ? 'no dev CI' : `dev ${fact.text}` }
+}
+
+export const describeUnpushed = (sync: Sync) => sync.kind === 'counts' ? countCommits(sync.ahead) : 'new branch'
 
 /** The push button's text, which gives the reason when it cannot be pressed. */
 export function describePush(sync: Sync): { text: string; canPush: boolean } {

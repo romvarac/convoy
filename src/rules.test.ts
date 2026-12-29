@@ -24,7 +24,7 @@ function mr(name: string, over: Partial<Mr> = {}): Mr {
 }
 function build(over: Partial<TicketInput>) {
   return buildTicket({
-    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, releaseBranch: 'master', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {},
+    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, releaseBranch: 'master', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {}, devPipelines: {},
     record: { mergeOrder: [], ignoreRepos: [] }, problems: [], ...over
   })
 }
@@ -277,8 +277,8 @@ test('offers to merge the ticket branch to dev, whichever branch is checked out'
   const other = { ...own, name: 'feature/APP-179-y' }
   const dev = { ...own, name: 'shared', isDev: true }
   const devMerge = (over: Partial<GitRepo>) => build({ repos: [repo('a', { devBranches, ...over })] }).repos[0].devMerge
-  assert.deepEqual(devMerge({}), { branch: own.name, targets: devBranches, missing: 2 })
-  assert.deepEqual(devMerge({ currentBranch: 'master' }), { branch: own.name, targets: devBranches, missing: 2 })
+  assert.deepEqual(devMerge({}), { branch: own.name, targets: devBranches, missing: 2, pipeline: null })
+  assert.deepEqual(devMerge({ currentBranch: 'master' }), { branch: own.name, targets: devBranches, missing: 2, pipeline: null })
   assert.equal(devMerge({ currentBranch: other.name, branches: [own, other] })?.branch, other.name)
   assert.equal(devMerge({ currentBranch: dev.name, branches: [own, dev] })?.branch, own.name)
   // Which of the two is meant is not known until one is checked out.
@@ -295,4 +295,9 @@ test('says how far a branch is behind the release branch, unless it is merged or
   assert.equal(behind({ behindRelease: null }), null)
   assert.equal(behind({ isDev: true }), null)
   assert.equal(behind({}, [mr('a', { state: 'merged', mergedAt: NOW })]), null)
+})
+test('gives the pipeline of the dev branch to the repo of that project', () => {
+  const pipeline = { status: 'running', url: 'https://gitlab.example.com/p/1' }
+  const t = build({ repos: ['a', 'b'].map((name) => repo(name, { devBranches: [{ name: 'shop-dev', lastCommitAt: NOW }] })), devPipelines: { 'g/b': pipeline } })
+  assert.deepEqual(t.repos.map(({ devMerge }) => devMerge?.pipeline), [null, pipeline])
 })

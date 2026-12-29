@@ -1,6 +1,7 @@
 // Reads merge requests through the person's own `glab` sign-in. Only GET requests.
 import { run } from './exec'
 import type { TicketKeys } from './keys'
+import type { Pipeline } from './protocol'
 import type { Mr } from './rules'
 
 const PAGE_SIZE = 100
@@ -122,6 +123,20 @@ async function readDetails(get: Get, mr: ListedMr, isLocal: boolean): Promise<Mr
     conflict: hasConflict ? 'yes' : CONFLICT_NOT_CHECKED.has(mergeStatus) ? 'unknown' : 'no',
     committedAt: commit === null ? null : Date.parse(asText(asObject(commit).committed_date)),
     review: await readReview(get, path, detail)
+  }
+}
+
+/** Of the newest commit on `branch`, so never of an older one while a new pipeline is being made. */
+export async function readPipeline(get: Get, host: string, project: string, branch: string): Promise<Pipeline> {
+  try {
+    const commit = asObject(await get(`projects/${encodeURIComponent(project)}/repository/commits/${encodeURIComponent(branch)}`))
+    if (commit.last_pipeline === null) return { status: 'none', url: null }
+    const pipeline = asObject(commit.last_pipeline)
+    const url = asText(pipeline.web_url)
+    if (!url.startsWith(`https://${host}/`)) throw unexpected()
+    return { status: asText(pipeline.status), url }
+  } catch {
+    return { status: 'unknown', url: null }
   }
 }
 

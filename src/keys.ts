@@ -6,6 +6,8 @@ export type TicketKeys = {
   isIn(text: string, key: string): boolean
   /** The key when `text` is one key and nothing else, so it is safe in a file name or a query. */
   parse(text: string): string | null
+  /** The words after the key in a branch name; empty when there are none. */
+  nameIn(text: string): string
 }
 
 /** `prefixes` limits what counts as a key: any capitals and a number would also match UTF-8. */
@@ -17,6 +19,7 @@ export function ticketKeys(prefixes: string[]): TicketKeys {
   }
   return {
     findIn,
+    nameIn: (text) => text.split(pattern).at(-1)?.replace(/[-_/]+/g, ' ').trim() ?? '',
     isIn: (text, key) => findIn(text).includes(key),
     parse: (text) => {
       const trimmed = text.trim().toUpperCase()

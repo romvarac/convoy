@@ -4,7 +4,7 @@ import { basename, join, relative, sep } from 'node:path'
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { fetchOrigin, findRepos, getLatest, mergeToDev, pullBranch, pushBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
-import { readMrs, type Get } from './gitlab'
+import { readMrs, readPipeline, type Get } from './gitlab'
 import type { Config } from './config'
 import type { TicketKeys } from './keys'
 import { LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
@@ -45,17 +45,26 @@ async function readAll<T>(root: string, read: (path: string) => Promise<T>) {
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
+/** The first of the most common ones; empty when there are none. */
+function mostCommon(names: string[]): string {
+  const countOf = (name: string) => names.filter((other) => other === name).length
+  return names.reduce((best, name) => (countOf(name) > countOf(best) ? name : best), names[0] ?? '')
+}
+
 async function listTickets({ loadConfig, now }: Deps): Promise<PluginRequests['tickets.list']['output']> {
   const { root, keys } = await loadConfig()
   const { found, problems } = await readAll(root, (path) => readBranchKeys(path, keys))
   const tickets = new Map<string, TicketListItem>()
+  const names = new Map<string, string[]>()
   for (const { name, value } of found) {
-    for (const { key, lastCommitAt } of value) {
+    for (const { key, lastCommitAt, names: found } of value) {
+      names.set(key, [...(names.get(key) ?? []), ...found])
       const seen = tickets.get(key)
       const isNewer = !seen || lastCommitAt > seen.lastCommitAt
       const newest = isNewer ? { lastCommitAt, latestRepo: name } : seen
       tickets.set(key, {
         key,
+        name: mostCommon(names.get(key) ?? []),
         repoCount: (seen?.repoCount ?? 0) + 1,
         lastCommitAt: newest.lastCommitAt,
         latestRepo: newest.latestRepo,
@@ -79,8 +88,13 @@ export async function getTicket({ loadConfig, records, getFrom, now }: Deps, tex
   const localBranches = repos.flatMap((repo) =>
     repo.branches.map((branch) => ({ project: repo.project, branch: branch.name }))
   )
-  const result = await readMrs(key, localBranches, { get: getFrom(host), keys, host, releaseBranch })
-  return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, releaseBranch, now: now(), repos, ...result, record, problems: problem ? [...problems, problem] : problems })
+  const get = getFrom(host)
+  const [result, pipelines] = await Promise.all([
+    readMrs(key, localBranches, { get, keys, host, releaseBranch }),
+    Promise.all(repos.filter(({ branches, devBranches }) => branches.length > 0 && devBranches.length > 0)
+      .map(async ({ project, devBranches: [dev] }) => [project, await readPipeline(get, host, project, dev.name)] as const))
+  ])
+  return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, releaseBranch, now: now(), repos, ...result, devPipelines: Object.fromEntries(pipelines), record, problems: problem ? [...problems, problem] : problems })
 }
 
 /** At once: GitLab's SSH server may drop connections when many are opened together. */
