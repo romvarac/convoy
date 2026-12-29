@@ -8,24 +8,24 @@ const mr = sampleRepo('a').branches[0].mrs[0]
 const synced = { kind: 'counts', ahead: 0, behind: 0 } as const
 
 test('describes a healthy MR briefly', () => {
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: synced, mrs: [mr] }, NOW), '!12 · CI passed')
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [mr] }, NOW), '!12 · CI passed')
 })
 test('describes everything that is unusual about an MR', () => {
   const odd = { ...mr, draft: true, ci: 'manual', conflict: 'unknown' as const }
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: { kind: 'counts', ahead: 2, behind: 11 }, mrs: [odd] }, NOW),
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: { kind: 'counts', ahead: 2, behind: 11 }, mrs: [odd] }, NOW),
     'pull 11 · push 2 · !12 draft · CI manual · conflict ?')
 })
 test('says no MR only when GitLab was read', () => {
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: synced, mrs: [] }, NOW), 'no MR')
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: synced, mrs: [] }, NOW, true), 'MR ?')
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [] }, NOW), 'no MR')
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [] }, NOW, true), 'MR ?')
 })
 test('shortens a long list of merged MRs', () => {
   const merged = [218, 216, 213].map((iid) => ({ ...mr, iid, state: 'merged' as const, ci: 'none' }))
-  assert.equal(describeBranch({ name: null, createMrUrl: null, sync: null, mrs: merged }, NOW), '!218 merged, 2 more')
+  assert.equal(describeBranch({ name: null, createMrUrl: null, isDev: false, behindRelease: null, sync: null, mrs: merged }, NOW), '!218 merged, 2 more')
 })
 test('shows an unknown pipeline and one GitLab adds later', () => {
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'unknown' }] }, NOW), '!12 · CI ?')
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: { kind: 'fetch-needed' }, mrs: [{ ...mr, ci: 'waiting_for_resource' }] }, NOW),
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [{ ...mr, ci: 'unknown' }] }, NOW), '!12 · CI ?')
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: { kind: 'fetch-needed' }, mrs: [{ ...mr, ci: 'waiting_for_resource' }] }, NOW),
     'fetch needed · !12 · CI waiting for resource')
 })
 test('names the other branch a repo is on', () => {
@@ -35,22 +35,22 @@ test('names the other branch a repo is on', () => {
 })
 test('shows open comments, an approval and how long the MR has been open', () => {
   const old = { ...mr, createdAt: NOW - 26 * 86_400_000, review: { openComments: 1, hasReviewer: true, approved: true } }
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: synced, mrs: [old] }, NOW), '!12 · CI passed · 1 open comment · approved · open 26d')
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [old] }, NOW), '!12 · CI passed · 1 open comment · approved · open 26d')
 })
 test('says when the review could not be read', () => {
-  assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, review: null }] }, NOW), '!12 · CI passed · review ?')
+  assert.equal(describeBranch({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [{ ...mr, review: null }] }, NOW), '!12 · CI passed · review ?')
 })
 test('colours a fact by what it asks of the person', () => {
   const bad = { ...mr, ci: 'failed', conflict: 'yes' as const, review: { openComments: 1, hasReviewer: true, approved: true } }
-  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: { kind: 'counts', ahead: 0, behind: 11 }, mrs: [bad] }, NOW),
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: { kind: 'counts', ahead: 0, behind: 11 }, mrs: [bad] }, NOW),
     { 'pull 11': 'warning', '!12': undefined, 'CI failed': 'danger', conflict: 'danger', '1 open comment': 'warning', approved: 'success' })
-  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [mr] }, NOW), { '!12': undefined, 'CI passed': 'success' })
-  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'running' }] }, NOW), { '!12': undefined, 'CI running': 'neutral' })
-  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'manual', conflict: 'unknown' }] }, NOW),
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [mr] }, NOW), { '!12': undefined, 'CI passed': 'success' })
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [{ ...mr, ci: 'running' }] }, NOW), { '!12': undefined, 'CI running': 'neutral' })
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [{ ...mr, ci: 'manual', conflict: 'unknown' }] }, NOW),
     { '!12': undefined, 'CI manual': undefined, 'conflict ?': undefined })
 })
 test('colours a missing MR only when GitLab was read, and a merged one as done', () => {
-  const none = { name: 'b', createMrUrl: null, sync: synced, mrs: [] }
+  const none = { name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [] }
   assert.deepEqual(tones(none, NOW), { 'no MR': 'warning' })
   assert.deepEqual(tones(none, NOW, true), { 'MR ?': undefined })
   assert.deepEqual(tones({ ...none, sync: null, mrs: [{ ...mr, state: 'merged' }] }, NOW), { '!12 merged': 'success' })
@@ -64,4 +64,9 @@ test('says whether the dev branch in use has the work', () => {
   assert.deepEqual(devFact({ branch: 'b', targets, missing: 0 }), { text: 'in OPS-3-dev', tone: 'success' })
   assert.deepEqual(devFact({ branch: 'b', targets, missing: 1 }), { text: '1 commit not in OPS-3-dev', tone: 'neutral' })
   assert.deepEqual(devFact({ branch: 'b', targets, missing: 3 }), { text: '3 commits not in OPS-3-dev', tone: 'neutral' })
+})
+test('says how far a branch is behind the release branch', () => {
+  const branch = (commits: number) => ({ name: 'b', createMrUrl: null, isDev: false, behindRelease: { name: 'main', commits }, sync: synced, mrs: [mr] })
+  assert.equal(describeBranch(branch(12), NOW), '12 commits behind main · !12 · CI passed')
+  assert.equal(describeBranch(branch(1), NOW), '1 commit behind main · !12 · CI passed')
 })

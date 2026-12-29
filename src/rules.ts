@@ -12,6 +12,10 @@ export type GitBranch = {
   lastCommitAt: number
   /** Newest commit made on it that is not in the release branch. */
   unreleasedAt: number | null
+  /** Tickets are merged into it for testing. */
+  isDev: boolean
+  /** Commits of the release branch that it lacks; null when that branch is not known. */
+  behindRelease: number | null
   /** Commits that the most recently used dev branch lacks; null when there is no dev branch. */
   notInDev: number | null
 }
@@ -24,7 +28,7 @@ export type GitRepo = {
   dirty: boolean
   /** Only this ticket's branches. */
   branches: GitBranch[]
-  /** Every dev branch on origin, the most recently used first. */
+  /** The dev branch set for the repo, or every one on origin, the most recently used first. */
   devBranches: DevBranch[]
   /** The person's newest commit on those branches. */
   lastOwn: { at: number; subject: string } | null
@@ -132,11 +136,8 @@ function checkoutOf(git: GitRepo | undefined): RepoView['checkout'] {
   return git.branches.some((branch) => branch.name === git.currentBranch) ? 'ok' : 'other-branch'
 }
 
-/** Named like `shop-dev` or `shopdev`. */
-export const isDevBranch = (name: string) => name.endsWith('dev')
-
 function devMergeOf({ branches, currentBranch, devBranches }: GitRepo): RepoView['devMerge'] {
-  const own = branches.filter(({ name }) => !isDevBranch(name))
+  const own = branches.filter(({ isDev }) => !isDev)
   // Of several, only the checked-out one is surely meant.
   const branch = own.length === 1 ? own[0] : own.find(({ name }) => name === currentBranch)
   if (!branch || branch.notInDev === null) return null
@@ -166,10 +167,12 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
     name: branch.name,
     sync: isMerged ? null : branchSync(branch, mrs),
     mrs: mrs.filter((mr) => mr.sourceBranch === branch.name).map(viewMr),
-    createMrUrl: newMrUrl(branch)
+    createMrUrl: newMrUrl(branch),
+    isDev: branch.isDev,
+    behindRelease: branch.behindRelease && !branch.isDev && !isMerged ? { name: input.releaseBranch, commits: branch.behindRelease } : null
   }))
   const elsewhere = mrs.filter((mr) => !local.some((branch) => branch.name === mr.sourceBranch))
-  if (elsewhere.length > 0) branches.push({ name: null, sync: null, mrs: elsewhere.map(viewMr), createMrUrl: null })
+  if (elsewhere.length > 0) branches.push({ name: null, sync: null, mrs: elsewhere.map(viewMr), createMrUrl: null, isDev: false, behindRelease: null })
 
   const dates = [...local.map((branch) => branch.lastCommitAt), ...elsewhere.flatMap((mr) => mr.committedAt ?? [])]
   const lastCommitAt = dates.length > 0 ? Math.max(...dates) : null

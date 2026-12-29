@@ -9,7 +9,7 @@ const LIST = [{ key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'w
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount: number }; changesError?: string; actError?: string; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount: number }; changesError?: string; actError?: string; failFor?: string; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
@@ -36,7 +36,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
       'repo.diff': ({ path }) => ({ diff: `@@ diff of ${path}`, isCut: path.endsWith('service.go') }),
       'repo.switch': async (input) => { await options.hold; return act('switch', input) },
       'repo.pull': (input) => act('pull', input),
-      'repo.getLatest': (input) => { act('getLatest', input); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
+      'repo.getLatest': async (input) => { await options.hold; act('getLatest', input); if (input.repo === options.failFor) throw new Error('not merged: main conflicts in a.go'); return { message: 'Merged 3 commits from main. Not pushed yet.' } },
       'repo.mergeToDev': (input) => { act('mergeToDev', input); return { message: 'Merged into feature/APP-179-dev and pushed.' } },
       'repo.push': (input) => { act('push', input); return { message: 'Pushed 2 commits.' } },
       'repo.openFile': (input) => act('openFile', input),
@@ -508,5 +508,53 @@ test('tells tickets that are all old from having none', async () => {
   const view = await start({ branch: 'master', list: { tickets: [], olderCount: 1 } }).view
   assert.ok(view.find({ label: 'No recent tickets' }) ?? view.find({ text: /No recent tickets/ }))
   assert.equal(view.find({ text: /No local branch name/ }), null)
+  await view.unmount()
+})
+const three = () => ({ ...SAMPLE, repos: [sampleRepo('one'), sampleRepo('two'), sampleRepo('three', { currentBranch: 'main', checkout: 'other-branch' }),
+  sampleRepo('hidden', { ignored: true }), sampleRepo('done', { stage: 'merged' }),
+  sampleRepo('dev', { branches: [{ ...sampleRepo('dev').branches[0], isDev: true }] })] })
+test('gets the latest in every repo on its ticket branch after a second press, and says how each went', async () => {
+  const s = start({ branch: BRANCH, ticket: three, failFor: 'two' })
+  const view = await s.view
+  await view.press({ text: 'Get latest for all' })
+  assert.deepEqual(s.acts, [])
+  assert.ok(view.find({ label: 'Get latest in 2 repos?' }))
+  assert.ok(view.find({ text: 'one, two' }))
+  assert.ok(view.find({ text: 'Left out, as they are not on a ticket branch: three, dev' }))
+  await view.press({ text: 'Update 2 repos' })
+  assert.deepEqual(s.acts, [['getLatest', { key: 'APP-179', repo: 'one', branch: BRANCH }], ['getLatest', { key: 'APP-179', repo: 'two', branch: BRANCH }]])
+  assert.ok(view.find({ label: '1 of 2 repos have the latest' }))
+  assert.ok(view.find({ text: 'one: Merged 3 commits from main. Not pushed yet.' }))
+  assert.ok(view.find({ text: 'two: not merged: main conflicts in a.go' }))
+  assert.equal(s.asked.length, 2)
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.press({ text: 'Close' })
+  assert.equal(view.find({ text: /^one: / }), null)
+  await view.unmount()
+})
+test('cancels getting the latest for all, and has nothing to press when no repo is on its branch', async () => {
+  const s = start({ branch: BRANCH, ticket: three })
+  const view = await s.view
+  await view.press({ text: 'Get latest for all' })
+  await view.press({ text: 'Cancel' })
+  assert.equal(view.find({ text: 'Update 2 repos' }), null)
+  assert.deepEqual(s.acts, [])
+  await view.unmount()
+  const none = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [three().repos[2]] }) }).view
+  assert.equal(none.find({ text: 'Get latest for all' })?.props.disabled, true)
+  await none.unmount()
+})
+test('shows which repo is being updated, and lets no other action start', async () => {
+  let release = () => {}
+  const s = start({ branch: BRANCH, ticket: three, hold: new Promise<void>((done) => { release = done }) })
+  const view = await s.view
+  await view.press({ text: 'Get latest for all' })
+  const pressed = view.press({ text: 'Update 2 repos' })
+  await tick()
+  assert.ok(view.find({ label: 'Updating 1 of 2: one' }))
+  assert.equal(view.find({ text: 'Get latest for all' })?.props.disabled, true)
+  release()
+  await pressed
+  assert.equal(s.acts.length, 2)
   await view.unmount()
 })

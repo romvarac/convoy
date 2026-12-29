@@ -21,7 +21,7 @@ function setup(branches: Record<string, string>, options: { workspaces?: string[
   }
   const calls: string[] = []
   const get = async (path: string) => { calls.push(path); return [] }
-  const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', keys: ticketKeys(['APP']), ticketUrl: 'https://jira.example.com/browse/' }
+  const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', devBranches: new Map([['shared', 'feature/APP-1']]), keys: ticketKeys(['APP']), ticketUrl: 'https://jira.example.com/browse/' }
   const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, now: () => NOW }
   const host = mockHost({
     capabilities: ['workspace:read', 'workspace:write', 'terminal:send'],
@@ -165,4 +165,8 @@ test('lists only tickets with a commit in the last 6 weeks, and counts the older
   const { tickets, olderCount } = await (await s.start()).request('tickets.list')
   assert.deepEqual(tickets.map(({ key, repoCount }) => [key, repoCount]), [['APP-3', 2], ['APP-1', 1]])
   assert.equal(olderCount, 1)
+})
+test('does not push to a branch that is set as the dev branch of the repo', async () => {
+  const worker = await setup({ shared: 'feature/APP-1' }).start()
+  await assert.rejects(() => worker.request('repo.push', { key: 'APP-1', repo: 'shared', branch: 'feature/APP-1' }), /is itself a dev branch/)
 })

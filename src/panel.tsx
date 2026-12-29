@@ -6,7 +6,6 @@ import {
 import { branchFacts, describeCheckout, describePush, devFact, shortBranch, stageTone, type Fact } from './describe'
 import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
-import { isDevBranch } from './rules'
 import { LISTED_WEEKS, type BranchChanges, type NeedView, type RepoView, type Stage, type TicketListItem, type TicketRecord, type TicketView, type WaitView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
@@ -35,6 +34,11 @@ const devToConfirm = atom<string | null>(null)
 const showsAllDev = atom(false)
 /** An action is changing files, so no other may start. */
 const isActing = atom(false)
+type LatestTarget = { repo: string; branch: string }
+/** The repos that a second press gets the latest for. */
+const latestPlan = atom<LatestTarget[] | null>(null)
+const latestProgress = atom<string | null>(null)
+const latestResults = atom<{ repo: string; text: string; isDone: boolean }[]>([])
 const failure = atom<string | null>(null)
 /** Settings to fill in before anything can be read. */
 const missing = atom<SettingProblem[]>([])
@@ -149,6 +153,8 @@ function open(key: string | null): Promise<void> {
   set(selected, key)
   set(ticket, null)
   set(fetchProblems, [])
+  set(latestPlan, null)
+  set(latestResults, [])
   showRepo(null)
   set(orderDraft, null)
   return load()
@@ -191,6 +197,29 @@ export function setup(ctx: PanelContext): void {
   void restart()
   ctx.subscriptions.push(settings.onDidChange(() => void restart()))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => void follow(context?.branch)))
+}
+
+/** One after the other, so it is clear where it is, and a slow GitLab is not asked for everything at once. */
+async function getLatestForAll(key: string, plan: LatestTarget[]): Promise<void> {
+  if (read(isActing)) return
+  set(isActing, true)
+  set(latestPlan, null)
+  set(latestResults, [])
+  const results: { repo: string; text: string; isDone: boolean }[] = []
+  for (const [index, { repo, branch }] of plan.entries()) {
+    set(latestProgress, `Updating ${index + 1} of ${plan.length}: ${repo}`)
+    try {
+      const { message } = await plugin.request('repo.getLatest', { key, repo, branch }, changeOptions)
+      results.push({ repo, text: message, isDone: true })
+    } catch (error) {
+      results.push({ repo, text: (error as Error).message, isDone: false })
+    }
+  }
+  set(latestProgress, null)
+  set(isActing, false)
+  if (read(selected) !== key) return
+  set(latestResults, results)
+  await load()
 }
 
 async function fetchRepos(key: string): Promise<void> {
@@ -407,8 +436,8 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
   const sync = current?.sync
   const targets = repo.devMerge?.targets ?? []
   // A merged branch may be gone from GitLab, and pushing would bring it back.
-  const pushes = repo.stage === 'merged' ? [] : repo.branches.flatMap(({ name, sync }) =>
-    name === null || sync === null || isDevBranch(name) ? [] : [{ name, ...describePush(sync) }])
+  const pushes = repo.stage === 'merged' ? [] : repo.branches.flatMap(({ name, sync, isDev }) =>
+    name === null || sync === null || isDev ? [] : [{ name, ...describePush(sync) }])
   const pushable = pushes.filter(({ canPush }) => canPush)
   const shownDev = read(showsAllDev) ? targets : targets.slice(0, 1)
   const canPull = sync?.kind === 'fetch-needed' || (sync?.kind === 'counts' && sync.behind > 0 && sync.ahead === 0)
@@ -497,6 +526,16 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
   )
 }
 
+const countRepos = (count: number) => `${count} ${count === 1 ? 'repo' : 'repos'}`
+const isUnderWay = (repo: RepoView) => !repo.ignored && repo.stage !== 'merged'
+
+/** Repos that have a branch of the ticket checked out, and not a dev branch. */
+const latestTargets = (view: TicketView): LatestTarget[] =>
+  view.repos.filter(isUnderWay).flatMap(({ name: repo, currentBranch, branches }) => {
+    const current = branches.find(({ name, isDev }) => name !== null && name === currentBranch && !isDev)
+    return current?.name ? [{ repo, branch: current.name }] : []
+  })
+
 function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey: string }) {
   const checkout = describeCheckout(repo)
   const isWrong = isElsewhere(repo)
@@ -570,9 +609,43 @@ function EditRecord({ view }: { view: TicketView }) {
   )
 }
 
+function LatestForAll({ view }: { view: TicketView }) {
+  const plan = read(latestPlan)
+  const progress = read(latestProgress)
+  const results = read(latestResults)
+  if (progress) return <Spinner label={progress} />
+  if (plan) {
+    const leftOut = view.repos.filter((repo) => isUnderWay(repo) && !plan.some((target) => target.repo === repo.name)).map(({ name }) => name)
+    return (
+      <Callout tone="warning" title={`Get latest in ${countRepos(plan.length)}?`}>
+        <Stack gap="sm">
+          <Text size="xs" muted>Merges the release branch into the ticket branch of each. Pushes nothing. A repo with uncommitted files or a conflict stays as it is.</Text>
+          <Text size="xs">{plan.map(({ repo }) => repo).join(', ')}</Text>
+          {leftOut.length > 0 ? <Text size="xs" muted>{`Left out, as they are not on a ticket branch: ${leftOut.join(', ')}`}</Text> : null}
+          <Row gap="sm">
+            <Button size="sm" variant="solid" tone="accent" disabled={read(isActing)} onPress={() => getLatestForAll(view.key, plan)}>{`Update ${countRepos(plan.length)}`}</Button>
+            <Button size="sm" variant="ghost" onPress={() => set(latestPlan, null)}>Cancel</Button>
+          </Row>
+        </Stack>
+      </Callout>
+    )
+  }
+  if (results.length === 0) return null
+  const done = results.filter(({ isDone }) => isDone).length
+  return (
+    <Callout tone={done === results.length ? 'success' : 'warning'} title={`${done} of ${countRepos(results.length)} have the latest`}>
+      <Stack gap="xs">
+        {results.map(({ repo, text, isDone }) => <Text key={repo} size="xs" tone={isDone ? undefined : 'danger'}>{`${repo}: ${text}`}</Text>)}
+        <Row><Button size="sm" variant="ghost" onPress={() => set(latestResults, [])}>Close</Button></Row>
+      </Stack>
+    </Callout>
+  )
+}
+
 function Ticket({ view }: { view: TicketView }) {
   const { counts, lastWork, url } = view
   const isBusyFetching = read(isFetching)
+  const targets = latestTargets(view)
   const nextTone: Tone = view.needs.length > 0 || view.stage === null ? 'warning' : stageTone(view.stage)
   return (
     <Stack gap="lg">
@@ -620,10 +693,16 @@ function Ticket({ view }: { view: TicketView }) {
             <Heading level={3}>Repos</Heading>
             <Text size="xs" tone={view.rightBranch === counts.total ? 'success' : 'warning'}>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text>
           </Stack>
-          <Button size="sm" variant="outline" disabled={isBusyFetching} onPress={() => fetchRepos(view.key)}>
-            {isBusyFetching ? 'Fetching…' : 'Fetch'}
-          </Button>
+          <Row gap="sm">
+            <Button size="sm" variant="outline" disabled={read(isActing) || targets.length === 0} onPress={() => { set(latestResults, []); set(latestPlan, targets) }}>
+              Get latest for all
+            </Button>
+            <Button size="sm" variant="outline" disabled={isBusyFetching} onPress={() => fetchRepos(view.key)}>
+              {isBusyFetching ? 'Fetching…' : 'Fetch'}
+            </Button>
+          </Row>
         </Row>
+        <LatestForAll view={view} />
         {view.repos.map((repo) => <Repo key={repo.name} repo={repo} now={view.readAt} ticketKey={view.key} />)}
       </Stack>
       <EditRecord view={view} />

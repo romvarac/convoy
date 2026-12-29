@@ -11,7 +11,7 @@ export function sampleRepo(name: string, over: Partial<RepoView> = {}): RepoView
     lastCommitUncertain: false, stalled: false, devMerge: null,
     branches: [{ name: 'feature/APP-179-x', sync: { kind: 'counts', ahead: 0, behind: 0 }, mrs: [{ iid: 12,
       url: 'https://gitlab.example.com/g/x/-/merge_requests/12', state: 'open', draft: false, ci: 'success', conflict: 'no',
-      createdAt: NOW - HOUR, review: { openComments: 0, hasReviewer: false, approved: false } }], createMrUrl: null }],
+      createdAt: NOW - HOUR, review: { openComments: 0, hasReviewer: false, approved: false } }], createMrUrl: null, isDev: false, behindRelease: null }],
     ...over
   }
 }
@@ -23,7 +23,7 @@ export const SAMPLE: TicketView = {
   waiting: [{ repo: 'web-app', text: 'waiting for review', url: 'https://gitlab.example.com/g/x/-/merge_requests/12', linkText: 'Open !12', since: NOW - 2 * 24 * HOUR }],
   repos: [
     sampleRepo('billing-service', { checkout: 'other-branch', currentBranch: 'feature/APP-102-long', stage: 'code',
-      stalled: true, branches: [{ name: 'feature/APP-179-x', sync: { kind: 'counts', ahead: 0, behind: 0 }, mrs: [], createMrUrl: 'https://gitlab.example.com/new-mr' }] }),
+      stalled: true, branches: [{ name: 'feature/APP-179-x', sync: { kind: 'counts', ahead: 0, behind: 0 }, mrs: [], createMrUrl: 'https://gitlab.example.com/new-mr', isDev: false, behindRelease: null }] }),
     sampleRepo('web-app')
   ],
   lastWork: { repo: 'web-app', at: NOW - HOUR, subject: 'feat: add checkout page' },

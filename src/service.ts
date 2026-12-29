@@ -9,7 +9,7 @@ import type { Config } from './config'
 import type { TicketKeys } from './keys'
 import { LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
 import { loadRecord, saveRecord } from './record'
-import { buildTicket, isDevBranch, STALLED_AFTER_MS } from './rules'
+import { buildTicket, STALLED_AFTER_MS } from './rules'
 
 export type Deps = {
   /** Read on every request, so a changed setting applies at once. */
@@ -117,7 +117,7 @@ async function findBranches(config: Config, text: string, repo: string) {
   const key = requireKey(config.keys, text)
   const path = await findRepo(config, repo)
   const { branches, devBranches } = await readRepo(path, key, config)
-  return { key, path, names: branches.map((branch) => branch.name), devBranches }
+  return { key, path, branches, names: branches.map((branch) => branch.name), devBranches }
 }
 
 /** The repo's path, once `branch` is known to be one of the ticket's. */
@@ -158,8 +158,13 @@ async function openTerminal(orca: OrcaWorkerApi, config: Config, repo: string): 
   await orca.host.call('terminal.focus', { terminalId })
 }
 
-function requireNotDev(branch: string): void {
-  if (isDevBranch(branch)) throw new Error(`${branch} is itself a dev branch`)
+/** As `requireBranch`, but not for a dev branch: those are shared, and only take merges. */
+async function requireOwnBranch(config: Config, input: { key: string; repo: string; branch: string }) {
+  const { key, path, branches, devBranches } = await findBranches(config, input.key, input.repo)
+  const branch = branches.find(({ name }) => name === input.branch)
+  if (!branch) throw new Error(`${input.branch} is not a branch of ${key}`)
+  if (branch.isDev) throw new Error(`${input.branch} is itself a dev branch`)
+  return { path, devBranches }
 }
 
 const DONE = { done: true } as const
@@ -186,8 +191,7 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
     return DONE
   })
   orca.panels.handle('repo.push', async (input) => {
-    const path = await requireBranch(await deps.loadConfig(), input)
-    requireNotDev(input.branch)
+    const { path } = await requireOwnBranch(await deps.loadConfig(), input)
     return { message: await pushBranch(path, input.branch) }
   })
   orca.panels.handle('repo.getLatest', async (input) => {
@@ -195,10 +199,7 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
     return { message: await getLatest(await requireBranch(config, input), input.branch, config.releaseBranch) }
   })
   orca.panels.handle('repo.mergeToDev', async (input) => {
-    const config = await deps.loadConfig()
-    const path = await requireBranch(config, input)
-    requireNotDev(input.branch)
-    const { devBranches } = await findBranches(config, input.key, input.repo)
+    const { path, devBranches } = await requireOwnBranch(await deps.loadConfig(), input)
     if (!devBranches.some(({ name }) => name === input.dev)) throw new Error(`${input.dev} is not a dev branch of ${input.repo}`)
     return { message: await mergeToDev(path, input.branch, input.dev) }
   })

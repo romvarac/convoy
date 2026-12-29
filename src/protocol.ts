@@ -30,6 +30,10 @@ export type BranchView = {
   mrs: MrView[]
   /** GitLab's page for a new merge request, when the branch is pushed and has none open. */
   createMrUrl: string | null
+  /** Tickets are merged into it for testing. */
+  isDev: boolean
+  /** How many commits of the release branch it lacks, as of the last fetch; null when none, or when it does not matter. */
+  behindRelease: { name: string; commits: number } | null
 }
 
 /** A branch on GitLab, as of the last fetch, that tickets are merged into for testing. */

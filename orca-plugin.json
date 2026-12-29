@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "convoy",
   "name": "Convoy",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "One ticket across all its repos: branches, merge requests, CI, and what to do next.",
   "engines": {
     "orca": ">=1.4.300"
@@ -44,6 +44,12 @@
         "title": "Release branch: only merges into it count as merged",
         "type": "string",
         "default": "main"
+      },
+      {
+        "key": "devBranches",
+        "title": "Dev branch per repo, such as web-app: develop, api: deploy-test (optional; otherwise names that end in dev)",
+        "type": "string",
+        "default": ""
       },
       {
         "key": "ticketUrl",

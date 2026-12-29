@@ -10,7 +10,7 @@ function repo(name: string, over: Partial<GitRepo> = {}): GitRepo {
   const branch = 'feature/APP-179-x'
   return {
     name, project: `g/${name}`, currentBranch: branch, dirty: false, lastOwn: null, devBranches: [],
-    branches: [{ name: branch, originSha: `${name}-sha`, ahead: 0, behind: 0, notInDev: 2, lastCommitAt: NOW - HOUR, unreleasedAt: NOW - HOUR }],
+    branches: [{ name: branch, originSha: `${name}-sha`, ahead: 0, behind: 0, isDev: false, behindRelease: 0, notInDev: 2, lastCommitAt: NOW - HOUR, unreleasedAt: NOW - HOUR }],
     ...over
   }
 }
@@ -112,7 +112,7 @@ test('a branch that was never pushed says so', () => {
 })
 test('with several branches the sync item names the branch', () => {
   const r = repo('a')
-  r.branches.push({ name: 'feature/APP-179-dev', originSha: 'dev', ahead: 0, behind: 15, lastCommitAt: NOW, unreleasedAt: null, notInDev: null })
+  r.branches.push({ name: 'feature/APP-179-dev', originSha: 'dev', ahead: 0, behind: 15, lastCommitAt: NOW, unreleasedAt: null, isDev: true, behindRelease: 0, notInDev: null })
   assert.deepEqual(texts(build({ repos: [r], mrs: [mr('a')] })), ['a: pull 15 on APP-179-dev'])
 })
 test('marks a repo stalled after more than 3 days without a commit', () => {
@@ -222,7 +222,7 @@ test('an ignored repo waits on nobody', () => {
   assert.deepEqual(t.waiting, [])
 })
 const branchAt = (name: string, unreleasedAt: number | null) =>
-  ({ name, originSha: 'x', ahead: 0, behind: 0, notInDev: 2, lastCommitAt: NOW - HOUR, unreleasedAt })
+  ({ name, originSha: 'x', ahead: 0, behind: 0, isDev: false, behindRelease: 0, notInDev: 2, lastCommitAt: NOW - HOUR, unreleasedAt })
 const mergedYesterday = mr('a', { state: 'merged', mergedAt: NOW - DAY, sourceBranch: 'feature/APP-179-old', review: null })
 test('new work after a merge puts the repo back at Code', () => {
   const t = build({ repos: [repo('a', { branches: [branchAt('feature/APP-179-x', NOW - HOUR)] })], mrs: [mergedYesterday] })
@@ -275,7 +275,7 @@ test('offers to merge the ticket branch to dev, whichever branch is checked out'
   const devBranches = [{ name: 'feature/OPS-3-dev', lastCommitAt: NOW }]
   const [own] = repo('a').branches
   const other = { ...own, name: 'feature/APP-179-y' }
-  const dev = { ...own, name: 'feature/APP-179-dev' }
+  const dev = { ...own, name: 'shared', isDev: true }
   const devMerge = (over: Partial<GitRepo>) => build({ repos: [repo('a', { devBranches, ...over })] }).repos[0].devMerge
   assert.deepEqual(devMerge({}), { branch: own.name, targets: devBranches, missing: 2 })
   assert.deepEqual(devMerge({ currentBranch: 'master' }), { branch: own.name, targets: devBranches, missing: 2 })
@@ -286,4 +286,13 @@ test('offers to merge the ticket branch to dev, whichever branch is checked out'
   assert.equal(devMerge({ currentBranch: dev.name, branches: [dev] }), null)
   assert.equal(devMerge({ devBranches: [], branches: [{ ...own, notInDev: null }] }), null)
   assert.equal(build({ repos: [repo('a', { devBranches })], mrs: [mr('a', { state: 'merged', mergedAt: NOW })] }).repos[0].devMerge, null)
+})
+test('says how far a branch is behind the release branch, unless it is merged or a dev branch', () => {
+  const [own] = repo('a').branches
+  const behind = (over: object, mrs: Mr[] = []) => build({ repos: [repo('a', { branches: [{ ...own, behindRelease: 12, ...over }] })], mrs }).repos[0].branches[0].behindRelease
+  assert.deepEqual(behind({}), { name: 'master', commits: 12 })
+  assert.equal(behind({ behindRelease: 0 }), null)
+  assert.equal(behind({ behindRelease: null }), null)
+  assert.equal(behind({ isDev: true }), null)
+  assert.equal(behind({}, [mr('a', { state: 'merged', mergedAt: NOW })]), null)
 })

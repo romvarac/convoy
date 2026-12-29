@@ -3,9 +3,13 @@ import { existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { run, ToolError } from './exec'
+import type { Config } from './config'
 import type { TicketKeys } from './keys'
 import type { BranchChanges, ChangedFile } from './protocol'
-import { isDevBranch, type GitBranch, type GitRepo } from './rules'
+import type { GitBranch, GitRepo } from './rules'
+
+/** Named like `shop-dev` or `shopdev`. */
+const isDevName = (name: string) => name.endsWith('dev')
 
 const LOCAL = 'refs/heads/'
 const ORIGIN = 'refs/remotes/origin/'
@@ -92,7 +96,7 @@ export async function fetchOrigin(path: string): Promise<void> {
     'origin', '+refs/heads/*:refs/remotes/origin/*'
   ], path, FETCH_TIMEOUT_MS)
   // Only dev branches are forgotten once GitLab deletes them: a merged ticket branch still tells what was pushed.
-  if (!(await readRefs(path, ORIGIN)).some(({ name }) => isDevBranch(name))) return
+  if (!(await readRefs(path, ORIGIN)).some(({ name }) => isDevName(name))) return
   await run('git', [
     'fetch', '--quiet', '--prune', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--refmap=',
     'origin', '+refs/heads/*dev:refs/remotes/origin/*dev'
@@ -107,7 +111,11 @@ async function readRefs(path: string, prefix: string): Promise<Ref[]> {
   })
 }
 
-async function readBranch(path: string, local: Ref, origin: Ref | undefined, released: Ref | undefined, dev: string | undefined): Promise<GitBranch> {
+async function readBranch(
+  path: string,
+  local: Ref,
+  { origin, released, dev, isDev }: { origin: Ref | undefined; released: Ref | undefined; dev: string | undefined; isDev: boolean }
+): Promise<GitBranch> {
   let ahead = 0
   let behind = 0
   if (origin && origin.sha !== local.sha) {
@@ -121,6 +129,8 @@ async function readBranch(path: string, local: Ref, origin: Ref | undefined, rel
     behind,
     lastCommitAt: Math.max(local.at, origin?.at ?? 0),
     unreleasedAt: released ? await readUnreleasedAt(path, [local.sha, origin?.sha ?? local.sha], released) : null,
+    isDev,
+    behindRelease: released ? await countNew(path, local.sha, released.sha) : null,
     // Its own line only, or merging the release branch in would add every commit of that.
     notInDev: dev ? await countNew(path, `${ORIGIN}${dev}`, local.sha, '--first-parent') : null
   }
@@ -155,7 +165,7 @@ function projectOf(remoteUrl: string): string {
 export async function readRepo(
   path: string,
   key: string,
-  { keys, releaseBranch }: { keys: TicketKeys; releaseBranch: string }
+  { keys, releaseBranch, devBranches: devByRepo }: Pick<Config, 'keys' | 'releaseBranch' | 'devBranches'>
 ): Promise<GitRepo> {
   const [locals, origins, current, status, remote] = await Promise.all([
     readRefs(path, LOCAL),
@@ -167,12 +177,14 @@ export async function readRepo(
   const mine = locals.filter((ref) => keys.isIn(ref.name, key))
   const originOf = (ref: Ref) => origins.find((origin) => origin.name === ref.name)
   const released = origins.find((ref) => ref.name === releaseBranch)
+  const setDev = devByRepo.get(basename(path))
+  const isDev = (name: string) => name !== releaseBranch && (name === setDev || isDevName(name))
   // One dev branch often takes every ticket, so its name says nothing about this one.
-  const devBranches = origins.filter(({ name }) => isDevBranch(name) && name !== releaseBranch)
+  const devBranches = origins.filter(({ name }) => isDev(name) && (!setDev || name === setDev))
     .map(({ name, at }) => ({ name, lastCommitAt: at })).sort((a, b) => b.lastCommitAt - a.lastCommitAt)
   const tips = mine.flatMap((ref) => [ref.sha, originOf(ref)?.sha ?? ref.sha])
   const [branches, lastOwn] = await Promise.all([
-    Promise.all(mine.map((ref) => readBranch(path, ref, originOf(ref), released, devBranches[0]?.name))),
+    Promise.all(mine.map((ref) => readBranch(path, ref, { origin: originOf(ref), released, dev: devBranches[0]?.name, isDev: isDev(ref.name) }))),
     readLastOwn(path, tips, released)
   ])
   return {

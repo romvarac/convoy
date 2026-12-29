@@ -22,6 +22,8 @@ const CONFLICT_FACTS: Record<MrView['conflict'], Fact[]> = {
 }
 const DAY_MS = 24 * 60 * 60 * 1000
 
+const countCommits = (count: number) => `${count} commit${count === 1 ? '' : 's'}`
+
 export const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 1)
 
 export function stageTone(stage: Stage | null): Tone {
@@ -60,8 +62,9 @@ function syncFacts(sync: BranchView['sync']): Fact[] {
 }
 
 /** `isUncertain`: GitLab could not be read, so a missing merge request proves nothing. */
-export function branchFacts({ sync, mrs }: BranchView, now: number, isUncertain = false): Fact[] {
-  const facts = [...syncFacts(sync), ...mrs.filter((mr) => mr.state === 'open').flatMap((mr) => openMrFacts(mr, now))]
+export function branchFacts({ sync, mrs, behindRelease }: BranchView, now: number, isUncertain = false): Fact[] {
+  const late: Fact[] = behindRelease ? [{ text: `${countCommits(behindRelease.commits)} behind ${behindRelease.name}`, tone: 'neutral' }] : []
+  const facts = [...syncFacts(sync), ...late, ...mrs.filter((mr) => mr.state === 'open').flatMap((mr) => openMrFacts(mr, now))]
   const merged = mrs.filter((mr) => mr.state === 'merged')
   if (merged.length > 0) {
     const more = merged.length > 1 ? `, ${merged.length - 1} more` : ''
@@ -75,7 +78,7 @@ export function branchFacts({ sync, mrs }: BranchView, now: number, isUncertain 
 export function devFact({ targets: [dev], missing }: DevMerge): Fact {
   const name = shortBranch(dev.name)
   if (missing === 0) return { text: `in ${name}`, tone: 'success' }
-  return { text: `${missing} commit${missing === 1 ? '' : 's'} not in ${name}`, tone: 'neutral' }
+  return { text: `${countCommits(missing)} not in ${name}`, tone: 'neutral' }
 }
 
 /** The push button's text, which gives the reason when it cannot be pressed. */
@@ -84,7 +87,7 @@ export function describePush(sync: Sync): { text: string; canPush: boolean } {
   if (sync.kind === 'fetch-needed') return { text: 'Push: fetch first', canPush: false }
   if (sync.ahead === 0) return { text: 'Nothing to push', canPush: false }
   if (sync.behind > 0) return { text: 'Push: GitLab has other commits', canPush: false }
-  return { text: `Push ${sync.ahead} commit${sync.ahead === 1 ? '' : 's'}`, canPush: true }
+  return { text: `Push ${countCommits(sync.ahead)}`, canPush: true }
 }
 
 export function describeCheckout(repo: RepoView): string | null {
