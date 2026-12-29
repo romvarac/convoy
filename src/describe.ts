@@ -1,5 +1,5 @@
-// What the panel says about a repo, and in which colour: green is done, amber needs the person, red is
-// broken, and neutral is under way. Not `accent` for that: some themes make it the loudest of all.
+// What the panel says about a repo, and in which colour: green is done, amber is not there yet, red is
+// broken, and neutral asks for nothing. `accent` is only for a stage: some themes make it the loudest of all.
 // The words say it all, so no colour is needed to understand them.
 import type { Tone } from 'orca'
 import type { BranchView, DevMerge, MrView, RepoView, Stage, Sync } from './protocol'
@@ -11,11 +11,11 @@ const CI_FACTS: Record<string, Fact> = {
   failed: { text: 'CI failed', tone: 'danger' },
   canceled: { text: 'CI cancelled', tone: 'danger' },
   skipped: { text: 'CI skipped', tone: 'warning' },
-  manual: { text: 'CI manual' },
+  manual: { text: 'CI manual', tone: 'neutral' },
   none: { text: 'no CI' },
   unknown: { text: 'CI ?' }
 }
-const ciFact = (status: string): Fact => CI_FACTS[status] ?? { text: `CI ${status.replaceAll('_', ' ')}`, tone: 'neutral' }
+const ciFact = (status: string): Fact => CI_FACTS[status] ?? { text: `CI ${status.replaceAll('_', ' ')}`, tone: 'warning' }
 
 const CONFLICT_FACTS: Record<MrView['conflict'], Fact[]> = {
   yes: [{ text: 'conflict', tone: 'danger' }],
@@ -30,8 +30,12 @@ export const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 
 
 export function stageTone(stage: Stage | null): Tone {
   if (stage === null) return 'neutral'
-  return stage === 'merged' ? 'success' : stage === 'code' ? 'warning' : 'neutral'
+  return stage === 'merged' ? 'success' : stage === 'open' ? 'accent' : 'warning'
 }
+
+/** The colour of the most urgent fact; none when nothing is broken or left to do. */
+export const worstTone = (facts: Fact[]): Tone | undefined =>
+  (['danger', 'warning'] as const).find((tone) => facts.some((fact) => fact.tone === tone))
 
 function reviewFacts(review: MrView['review']): Fact[] {
   if (!review) return [{ text: 'review ?' }]
@@ -76,11 +80,11 @@ export function branchFacts({ sync, mrs, behindRelease }: BranchView, now: numbe
   return facts
 }
 
-/** As of the last fetch. Neutral when it lacks some, as not every change has to go there. */
+/** As of the last fetch. */
 export function devFact({ targets: [dev], missing }: DevMerge): Fact {
   const name = shortBranch(dev.name)
   if (missing === 0) return { text: `in ${name}`, tone: 'success' }
-  return { text: `${countCommits(missing)} not in ${name}`, tone: 'neutral' }
+  return { text: `${countCommits(missing)} not in ${name}`, tone: 'warning' }
 }
 
 /** Of the dev branch, so it is not mixed up with that of the merge request. */

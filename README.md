@@ -35,10 +35,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.6.0](https://github.com/romvarac/convoy/releases/tag/v0.6.0)
+Current version: [v0.6.1](https://github.com/romvarac/convoy/releases/tag/v0.6.1)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.6.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.6.1
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files

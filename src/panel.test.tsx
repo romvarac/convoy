@@ -352,9 +352,9 @@ test('colours what needs the person, what is broken, and added and removed lines
   const needs = [{ ...SAMPLE.needs[0], text: 'CI failed', isBroken: true }, SAMPLE.needs[0]]
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, needs }) }).view
   const toneOf = (text: string, type: string) => view.find({ text, type })?.props.tone
-  assert.equal(toneOf('CI failed', 'Badge'), 'danger')
-  assert.equal(toneOf('on APP-102-long', 'Badge'), 'warning')
-  assert.equal(toneOf('CI passed', 'Badge'), 'success')
+  assert.equal(toneOf('CI failed', 'Text'), 'danger')
+  assert.equal(toneOf('on APP-102-long', 'Text'), 'warning')
+  assert.equal(toneOf('CI passed', 'Text'), 'success')
   await view.press({ text: 'web-app', type: 'Button' })
   assert.equal(toneOf('+88', 'Text'), 'success')
   assert.equal(toneOf('−14', 'Text'), 'danger')
@@ -365,9 +365,9 @@ test('names the branch of every repo, and marks the one that is checked out', as
   const other = { ...sampleRepo('two'), branches: [{ ...sampleRepo('two').branches[0] }, { ...sampleRepo('two').branches[0], name: 'feature/APP-179-dev' }] }
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [...SAMPLE.repos, other] }) }).view
   const named = (text: string, type: string) => view.findAll({ text, type }).map((found) => found.props.tone)
-  assert.deepEqual(named('APP-179-x', 'Badge'), ['success', 'success'])
-  // On another branch in billing-service, and beside the checked-out one in the third repo.
-  assert.equal(named('APP-179-x', 'Text').length, 1)
+  // The first is on another branch, in billing-service.
+  assert.deepEqual(named('APP-179-x', 'Text'), [undefined, 'success', 'success'])
+  // Beside the checked-out one in the third repo.
   assert.equal(named('APP-179-dev', 'Text').length, 1)
   await view.unmount()
 })
@@ -497,7 +497,7 @@ test('has no push button once the work is merged', async () => {
 })
 test('shows on the card whether dev has the work', async () => {
   const view = await start({ branch: BRANCH, ticket: withDev }).view
-  assert.ok(view.find({ text: '3 commits not in APP-179-dev', type: 'Badge' }))
+  assert.ok(view.find({ text: '3 commits not in APP-179-dev', type: 'Text' }))
   await view.unmount()
 })
 test('says how many older tickets the list leaves out', async () => {
@@ -566,7 +566,7 @@ test('shows which repo is being updated, and lets no other action start', async 
 test('shows how the dev pipeline went, and opens it', async () => {
   const s = start({ branch: BRANCH, ticket: withDev })
   const view = await s.view
-  assert.equal(view.find({ text: 'dev CI failed', type: 'Badge' })?.props.tone, 'danger')
+  assert.equal(view.find({ text: 'dev CI failed', type: 'Text' })?.props.tone, 'danger')
   await view.press({ text: 'web-app', type: 'Button' })
   await view.press({ text: 'Open dev CI' })
   assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/p/1' }])
@@ -663,4 +663,26 @@ test('a merge committed in the editor can be pushed or left, not cancelled', asy
   assert.ok(view.find({ text: 'Finish and push' }))
   assert.ok(view.find({ text: 'Switch to ticket branch' }))
   await view.unmount()
+})
+test('borders a repo in the colour of what is most urgent in it', async () => {
+  const [branch] = sampleRepo('x').branches
+  const failing = sampleRepo('failing', { branches: [{ ...branch, mrs: [{ ...branch.mrs[0], ci: 'failed' }] }] })
+  const running = sampleRepo('running', { branches: [{ ...branch, mrs: [{ ...branch.mrs[0], ci: 'running' }] }] })
+  const repos = [failing, running, sampleRepo('fine'), sampleRepo('done', { stage: 'merged' }), { ...failing, name: 'hidden', ignored: true }]
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, needs: [], waiting: [], repos }) }).view
+  // Finders give only the innermost box, which is a label inside the card.
+  const cardsIn = (node: ReturnType<typeof view.tree>): unknown[] => typeof node === 'string' || node === null ? []
+    : [...(node.props?.background === 'card' ? [node.props.border] : []), ...(node.children ?? []).flatMap(cardsIn)]
+  assert.deepEqual(cardsIn(view.tree()).slice(-5), ['danger', 'warning', true, 'success', true])
+  await view.unmount()
+})
+test('points to the editor while conflicts are left, and to finishing after that', async () => {
+  const brightOf = async (left: string[]) => {
+    const view = await start({ branch: BRANCH, ticket: merging({ left }) }).view
+    const variants = ['Open editor', 'Finish and push'].map((text) => view.find({ text, type: 'Button' })?.props.variant)
+    await view.unmount()
+    return variants
+  }
+  assert.deepEqual(await brightOf(['a.go']), ['solid', 'outline'])
+  assert.deepEqual(await brightOf([]), ['outline', 'solid'])
 })

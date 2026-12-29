@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { branchFacts, describeCheckout, devFact, pipelineFact, stageTone } from './describe'
+import { branchFacts, describeCheckout, devFact, pipelineFact, stageTone, worstTone, type Fact } from './describe'
 import { NOW, sampleRepo } from './fixture'
 
 const describeBranch = (...input: Parameters<typeof branchFacts>) => branchFacts(...input).map(({ text }) => text).join(' · ')
@@ -45,9 +45,9 @@ test('colours a fact by what it asks of the person', () => {
   assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: { kind: 'counts', ahead: 0, behind: 11 }, mrs: [bad] }, NOW),
     { 'pull 11': 'warning', '!12': undefined, 'CI failed': 'danger', conflict: 'danger', '1 open comment': 'warning', approved: 'success' })
   assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [mr] }, NOW), { '!12': undefined, 'CI passed': 'success' })
-  assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [{ ...mr, ci: 'running' }] }, NOW), { '!12': undefined, 'CI running': 'neutral' })
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [{ ...mr, ci: 'running' }] }, NOW), { '!12': undefined, 'CI running': 'warning' })
   assert.deepEqual(tones({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [{ ...mr, ci: 'manual', conflict: 'unknown' }] }, NOW),
-    { '!12': undefined, 'CI manual': undefined, 'conflict ?': undefined })
+    { '!12': undefined, 'CI manual': 'neutral', 'conflict ?': undefined })
 })
 test('colours a missing MR only when GitLab was read, and a merged one as done', () => {
   const none = { name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: synced, mrs: [] }
@@ -57,13 +57,13 @@ test('colours a missing MR only when GitLab was read, and a merged one as done',
 })
 test('colours the stages from waiting on the person to done', () => {
   assert.deepEqual([stageTone('code'), stageTone('ci'), stageTone('open'), stageTone('merged'), stageTone(null)],
-    ['warning', 'neutral', 'neutral', 'success', 'neutral'])
+    ['warning', 'warning', 'accent', 'success', 'neutral'])
 })
 test('says whether the dev branch in use has the work', () => {
   const targets = [{ name: 'feature/OPS-3-dev', lastCommitAt: NOW }, { name: 'old-dev', lastCommitAt: 0 }]
   assert.deepEqual(devFact({ branch: 'b', targets, pipeline: null, missing: 0 }), { text: 'in OPS-3-dev', tone: 'success' })
-  assert.deepEqual(devFact({ branch: 'b', targets, pipeline: null, missing: 1 }), { text: '1 commit not in OPS-3-dev', tone: 'neutral' })
-  assert.deepEqual(devFact({ branch: 'b', targets, pipeline: null, missing: 3 }), { text: '3 commits not in OPS-3-dev', tone: 'neutral' })
+  assert.deepEqual(devFact({ branch: 'b', targets, pipeline: null, missing: 1 }), { text: '1 commit not in OPS-3-dev', tone: 'warning' })
+  assert.deepEqual(devFact({ branch: 'b', targets, pipeline: null, missing: 3 }), { text: '3 commits not in OPS-3-dev', tone: 'warning' })
 })
 test('says how far a branch is behind the release branch', () => {
   const branch = (commits: number) => ({ name: 'b', createMrUrl: null, isDev: false, behindRelease: { name: 'main', commits }, sync: synced, mrs: [mr] })
@@ -73,8 +73,14 @@ test('says how far a branch is behind the release branch', () => {
 test('says how the pipeline of the dev branch went', () => {
   assert.deepEqual(pipelineFact('success'), { text: 'dev CI passed', tone: 'success' })
   assert.deepEqual(pipelineFact('failed'), { text: 'dev CI failed', tone: 'danger' })
-  assert.deepEqual(pipelineFact('running'), { text: 'dev CI running', tone: 'neutral' })
-  assert.deepEqual(pipelineFact('manual'), { text: 'dev CI manual' })
+  assert.deepEqual(pipelineFact('running'), { text: 'dev CI running', tone: 'warning' })
+  assert.deepEqual(pipelineFact('manual'), { text: 'dev CI manual', tone: 'neutral' })
   assert.deepEqual(pipelineFact('none'), { text: 'no dev CI' })
   assert.deepEqual(pipelineFact('unknown'), { text: 'dev CI ?' })
+})
+test('picks the most urgent colour of several facts', () => {
+  const worst = (...tones: Fact['tone'][]) => worstTone(tones.map((tone) => ({ text: 'x', tone })))
+  assert.equal(worst('success', 'warning', 'danger', undefined), 'danger')
+  assert.equal(worst('success', 'warning', 'neutral'), 'warning')
+  assert.equal(worst('success', 'neutral', undefined), undefined)
 })

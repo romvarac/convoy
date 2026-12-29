@@ -19,6 +19,9 @@ export function MergeCard({ merge, isBusy, onOpen, onRefresh, onFinish, onCancel
   const asked = read(step)
   const confirm = (action: () => void) => () => { resetMergeStep(); action() }
   const more = left.length - FILES_SHOWN
+  // The bright button is the next thing to do.
+  const bright = { variant: 'solid', tone: 'accent' } as const
+  const plain = { variant: 'outline' } as const
   return (
     <Callout tone={left.length > 0 ? 'warning' : 'success'} title={`Merging ${shortBranch(from)} into ${shortBranch(into)}`}>
       <Stack gap="sm">
@@ -44,9 +47,9 @@ export function MergeCard({ merge, isBusy, onOpen, onRefresh, onFinish, onCancel
           </>
         ) : (
           <Box direction="row" gap="sm" wrap>
-            <Button size="sm" variant="outline" disabled={isBusy} onPress={onOpen}>Open editor</Button>
+            <Button size="sm" {...(left.length > 0 ? bright : plain)} disabled={isBusy} onPress={onOpen}>Open editor</Button>
             <Button size="sm" variant="outline" disabled={isBusy} onPress={onRefresh}>Check again</Button>
-            <Button size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={isToDev ? () => set(step, 'push') : onFinish}>
+            <Button size="sm" {...(left.length > 0 ? plain : bright)} disabled={isBusy} onPress={isToDev ? () => set(step, 'push') : onFinish}>
               {isToDev ? 'Finish and push' : 'Finish merge'}
             </Button>
             {isCommitted ? null : <Button size="sm" variant="ghost" disabled={isBusy} onPress={() => set(step, 'cancel')}>Cancel merge</Button>}
