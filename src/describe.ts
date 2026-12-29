@@ -1,44 +1,73 @@
-// One-line descriptions of a repo for the panel.
-import type { BranchView, ChangedFile, MrView, RepoView } from './protocol'
+// What the panel says about a repo, and in which colour: green is done, amber needs the person, red is
+// broken, blue is under way. The words say it all, so no colour is needed to understand them.
+import type { Tone } from 'orca'
+import type { BranchView, MrView, RepoView, Stage } from './protocol'
 
-const CI_WORDS: Record<string, string> = {
-  success: 'CI passed', none: 'no CI', unknown: 'CI ?', canceled: 'CI cancelled'
+export type Fact = { text: string; tone?: Tone }
+
+const CI_FACTS: Record<string, Fact> = {
+  success: { text: 'CI passed', tone: 'success' },
+  failed: { text: 'CI failed', tone: 'danger' },
+  canceled: { text: 'CI cancelled', tone: 'danger' },
+  skipped: { text: 'CI skipped', tone: 'warning' },
+  manual: { text: 'CI manual' },
+  none: { text: 'no CI' },
+  unknown: { text: 'CI ?' }
 }
+const CONFLICT_FACTS: Record<MrView['conflict'], Fact[]> = {
+  yes: [{ text: 'conflict', tone: 'danger' }],
+  no: [],
+  unknown: [{ text: 'conflict ?' }]
+}
+const DAY_MS = 24 * 60 * 60 * 1000
 
 export const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 1)
 
-const DAY_MS = 24 * 60 * 60 * 1000
+export function stageTone(stage: Stage | null): Tone {
+  if (stage === null) return 'neutral'
+  return stage === 'merged' ? 'success' : stage === 'code' ? 'warning' : 'accent'
+}
 
-function describeReview(review: MrView['review']): string[] {
-  if (!review) return ['review ?']
+function reviewFacts(review: MrView['review']): Fact[] {
+  if (!review) return [{ text: 'review ?' }]
   const { openComments, approved } = review
-  const comments = openComments > 0 ? [`${openComments} open comment${openComments === 1 ? '' : 's'}`] : []
-  return [...comments, ...(approved ? ['approved'] : [])]
+  const facts: Fact[] = []
+  if (openComments > 0) facts.push({ text: `${openComments} open comment${openComments === 1 ? '' : 's'}`, tone: 'warning' })
+  if (approved) facts.push({ text: 'approved', tone: 'success' })
+  return facts
 }
 
-function describeOpenMr(mr: MrView, now: number): string[] {
+function openMrFacts(mr: MrView, now: number): Fact[] {
   const days = Math.floor((now - mr.createdAt) / DAY_MS)
-  const ci = CI_WORDS[mr.ci] ?? `CI ${mr.ci.replaceAll('_', ' ')}`
-  const conflict = { yes: ['conflict'], no: [], unknown: ['conflict ?'] }[mr.conflict]
-  return [`!${mr.iid}${mr.draft ? ' draft' : ''}`, ci, ...conflict, ...describeReview(mr.review), ...(days > 0 ? [`open ${days}d`] : [])]
+  return [
+    { text: `!${mr.iid}${mr.draft ? ' draft' : ''}` },
+    CI_FACTS[mr.ci] ?? { text: `CI ${mr.ci.replaceAll('_', ' ')}`, tone: 'accent' },
+    ...CONFLICT_FACTS[mr.conflict],
+    ...reviewFacts(mr.review),
+    ...(days > 0 ? [{ text: `open ${days}d` }] : [])
+  ]
 }
 
-function describeSync(sync: BranchView['sync']): string[] {
+function syncFacts(sync: BranchView['sync']): Fact[] {
   if (!sync) return []
-  if (sync.kind === 'fetch-needed') return ['fetch needed']
-  if (sync.kind === 'not-pushed') return ['not pushed']
-  return [sync.behind > 0 && `pull ${sync.behind}`, sync.ahead > 0 && `push ${sync.ahead}`].filter((part) => part !== false)
+  if (sync.kind === 'fetch-needed') return [{ text: 'fetch needed', tone: 'warning' }]
+  if (sync.kind === 'not-pushed') return [{ text: 'not pushed', tone: 'warning' }]
+  const facts: Fact[] = []
+  if (sync.behind > 0) facts.push({ text: `pull ${sync.behind}`, tone: 'warning' })
+  if (sync.ahead > 0) facts.push({ text: `push ${sync.ahead}`, tone: 'warning' })
+  return facts
 }
 
 /** `isUncertain`: GitLab could not be read, so a missing merge request proves nothing. */
-export function describeBranch({ sync, mrs }: BranchView, now: number, isUncertain = false): string {
-  const open = mrs.filter((mr) => mr.state === 'open').flatMap((mr) => describeOpenMr(mr, now))
+export function branchFacts({ sync, mrs }: BranchView, now: number, isUncertain = false): Fact[] {
+  const facts = [...syncFacts(sync), ...mrs.filter((mr) => mr.state === 'open').flatMap((mr) => openMrFacts(mr, now))]
   const merged = mrs.filter((mr) => mr.state === 'merged')
-  const mergedText = merged.length > 0
-    ? [`!${merged[0].iid} merged${merged.length > 1 ? `, ${merged.length - 1} more` : ''}`]
-    : []
-  const none = mrs.length === 0 ? [isUncertain ? 'MR ?' : 'no MR'] : []
-  return [...describeSync(sync), ...open, ...mergedText, ...none].join(' · ')
+  if (merged.length > 0) {
+    const more = merged.length > 1 ? `, ${merged.length - 1} more` : ''
+    facts.push({ text: `!${merged[0].iid} merged${more}`, tone: 'success' })
+  }
+  if (mrs.length === 0) facts.push(isUncertain ? { text: 'MR ?' } : { text: 'no MR', tone: 'warning' })
+  return facts
 }
 
 export function describeCheckout(repo: RepoView): string | null {
@@ -52,12 +81,4 @@ export function describeCheckout(repo: RepoView): string | null {
     case 'not-cloned':
       return 'not cloned'
   }
-}
-
-export const describeLines = (added: number, removed: number) =>
-  [added > 0 && `+${added}`, removed > 0 && `−${removed}`].filter(Boolean).join(' ')
-
-export function describeFile({ kind, added, removed }: ChangedFile): string {
-  const lines = added === null || removed === null ? 'binary' : describeLines(added, removed)
-  return [kind === 'changed' ? '' : kind, lines].filter(Boolean).join(' · ')
 }

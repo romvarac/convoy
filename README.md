@@ -8,7 +8,7 @@ Convoy never changes GitLab, and changes a repo only when you press one of these
 - **Fetch** updates what git knows of GitLab (`origin/*`) in the ticket's repos.
 - **Switch** checks out a branch of the ticket. It refuses when the repo has uncommitted files.
 - **Pull** fetches, then moves the branch forward. It refuses when the branch has commits GitLab does not
-  have, or when it would overwrite an uncommitted file.
+  have, or when it would overwrite a file that is uncommitted or ignored by git.
 
 These do not run the repo's git hooks. Your notes are kept in `~/.local/share/convoy/<ticket>.json`.
 
@@ -20,10 +20,10 @@ These do not run the repo's git hooks. Your notes are kept in `~/.local/share/co
 
 ## Add it to Orca
 
-Current version: [v0.1.7](https://github.com/romvarac/convoy/releases/tag/v0.1.7)
+Current version: [v0.1.8](https://github.com/romvarac/convoy/releases/tag/v0.1.8)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.7
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.8
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files

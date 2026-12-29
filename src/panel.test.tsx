@@ -232,7 +232,7 @@ test('opens a repo to show its changed files, and closes it', async () => {
   assert.deepEqual(s.changesAsked, [])
   await view.press({ text: 'web-app', type: 'Button' })
   assert.deepEqual(s.changesAsked, ['web-app'])
-  assert.ok(view.find({ text: '3 files · +208 −14' }))
+  assert.ok(view.find({ text: '3 files +208 −14' }))
   assert.ok(view.find({ label: 'internal/trip/cost.go' }))
   assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
   await view.press({ text: 'web-app', type: 'Button' })
@@ -353,5 +353,18 @@ test('reads the ticket again after a switch even when the repo was closed meanwh
   finish()
   await Promise.all(acts)
   assert.deepEqual(s.asked, ['APP-179', 'APP-179'])
+  await view.unmount()
+})
+test('colours what needs the person, what is broken, and added and removed lines', async () => {
+  const needs = [{ ...SAMPLE.needs[0], text: 'CI failed', isBroken: true }, SAMPLE.needs[0]]
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, needs }) }).view
+  const toneOf = (text: string, type: string) => view.find({ text, type })?.props.tone
+  assert.equal(toneOf('CI failed', 'Badge'), 'danger')
+  assert.equal(toneOf('on APP-102-long', 'Badge'), 'warning')
+  assert.equal(toneOf('CI passed', 'Badge'), 'success')
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(toneOf('+88', 'Text'), 'success')
+  assert.equal(toneOf('−14', 'Text'), 'danger')
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
   await view.unmount()
 })

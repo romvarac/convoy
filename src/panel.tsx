@@ -1,8 +1,9 @@
 import {
-  atom, Badge, Box, Button, Callout, Card, Checkbox, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, Input, List,
-  ListItem, on, plugin, Progress, read, RelativeTime, Row, set, settings, shell, Spinner, Stack, Text, Textarea, type PanelContext
+  atom, Badge, Box, Button, Callout, Checkbox, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, Input, List,
+  ListItem, on, plugin, Progress, read, RelativeTime, Row, set, settings, shell, Spinner, Stack, Text, Textarea, type OrcaNode,
+  type PanelContext, type Tone
 } from 'orca'
-import { describeBranch, describeCheckout, describeFile, describeLines, shortBranch } from './describe'
+import { branchFacts, describeCheckout, shortBranch, stageTone, type Fact } from './describe'
 import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
 import type { BranchChanges, NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView, WaitView } from './protocol'
@@ -227,6 +228,33 @@ async function saveOrder(): Promise<void> {
   if (await saveRecord({ mergeOrder })) set(orderDraft, null)
 }
 
+/** Coloured facts stand out as badges; the rest stays quiet. */
+function Facts({ facts }: { facts: Fact[] }) {
+  return (
+    <Box direction="row" gap="xs" wrap align="center">
+      {facts.map(({ text, tone }) => tone ? <Badge key={text} tone={tone}>{text}</Badge> : <Text key={text} size="xs" muted>{text}</Text>)}
+    </Box>
+  )
+}
+
+function Lines({ added, removed }: { added: number; removed: number }) {
+  return (
+    <Row gap="xs">
+      {added > 0 ? <Text size="xs" tone="success">{`+${added}`}</Text> : null}
+      {removed > 0 ? <Text size="xs" tone="danger">{`−${removed}`}</Text> : null}
+    </Row>
+  )
+}
+
+/** A block set apart by a coloured edge. */
+function Panelled({ tone, children }: { tone?: Tone; children: OrcaNode }) {
+  return <Box border={tone ?? true} radius="md" padding="sm" background="card">{children}</Box>
+}
+
+function SectionTitle({ text, count, tone }: { text: string; count: number; tone: Tone }) {
+  return <Row gap="sm"><Heading level={3}>{text}</Heading><Badge tone={tone}>{String(count)}</Badge></Row>
+}
+
 function Problems({ items, title = 'Some data is missing' }: { items: string[]; title?: string }) {
   if (items.length === 0) return null
   return (
@@ -263,9 +291,10 @@ function TicketList() {
         {value.tickets.map((item) => (
           <ListItem key={item.key} title={item.key} onPress={() => open(item.key)}
             description={`${item.repoCount} ${item.repoCount === 1 ? 'repo' : 'repos'} · ${item.latestRepo}`}>
-            <Text size="xs" tone={item.stalled ? 'warning' : undefined} muted={!item.stalled}>
-              <RelativeTime at={item.lastCommitAt} format="short" />{item.stalled ? ' stalled' : ''}
-            </Text>
+            <Row gap="xs">
+              <Text size="xs" muted><RelativeTime at={item.lastCommitAt} format="short" /></Text>
+              {item.stalled ? <Badge tone="warning">stalled</Badge> : null}
+            </Row>
           </ListItem>
         ))}
       </List>
@@ -278,7 +307,7 @@ function Count({ label, value, view }: { label: string; value: number; view: Tic
   return (
     <Stack gap="xs">
       <Progress label={label} labelHidden value={total === 0 ? 0 : (value / total) * 100} />
-      <Row justify="between"><Text size="xs">{label}</Text><Text size="xs" muted>{`${value}/${total}${unknown > 0 ? ' ?' : ''}`}</Text></Row>
+      <Row justify="between"><Text size="xs">{label}</Text><Text size="xs" weight="medium" tone={total > 0 && value === total ? 'success' : undefined}>{`${value}/${total}${unknown > 0 ? ' ?' : ''}`}</Text></Row>
     </Stack>
   )
 }
@@ -298,7 +327,10 @@ function Wait({ wait }: { wait: WaitView }) {
 function Need({ need }: { need: NeedView }) {
   return (
     <Row justify="between">
-      <Stack gap="none"><Text weight="medium">{need.repo}</Text><Text size="xs" tone="warning">{need.text}</Text></Stack>
+      <Stack gap="xs">
+        <Text weight="medium">{need.repo}</Text>
+        <Row><Badge tone={need.isBroken ? 'danger' : 'warning'}>{need.text}</Badge></Row>
+      </Stack>
       <Button variant="outline" size="sm" onPress={() => shell.openExternal(need.url)}>{need.linkText}</Button>
     </Row>
   )
@@ -323,15 +355,24 @@ function Diff({ repo, branch, path }: { repo: RepoView; branch: string; path: st
 
 function Changes({ value, isNamed }: { value: BranchChanges; isNamed: boolean }) {
   const { branch, files, fileCount, added, removed } = value
-  const summary = [`${fileCount} ${fileCount === 1 ? 'file' : 'files'}`, describeLines(added, removed)].filter(Boolean).join(' · ')
   return (
     <Stack gap="xs">
       {isNamed ? <Text size="xs" weight="medium">{shortBranch(branch)}</Text> : null}
-      <Text size="xs" muted>{fileCount === 0 ? 'No changes to release' : summary}</Text>
+      <Row gap="xs">
+        <Text size="xs" muted>{fileCount === 0 ? 'No changes to release' : `${fileCount} ${fileCount === 1 ? 'file' : 'files'}`}</Text>
+        <Lines added={added} removed={removed} />
+      </Row>
       {files.length > 0 ? (
         <List label={`Changed files on ${shortBranch(branch)}`}>
           {files.map((file) => (
-            <ListItem key={file.path} title={file.path} description={describeFile(file)} onPress={() => showFile(branch, file.path)} />
+            <ListItem key={file.path} title={file.path} onPress={() => showFile(branch, file.path)}>
+              <Row gap="xs">
+                {file.kind === 'changed' ? null : <Badge tone={file.kind === 'new' ? 'success' : 'danger'}>{file.kind}</Badge>}
+                {file.added === null || file.removed === null
+                  ? <Text size="xs" muted>binary</Text>
+                  : <Lines added={file.added} removed={file.removed} />}
+              </Row>
+            </ListItem>
           ))}
         </List>
       ) : null}
@@ -350,12 +391,12 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
   return (
     <Row gap="sm">
       {elsewhere.map((name) => (
-        <Button key={name} size="sm" variant="outline" disabled={isBusy} onPress={() => switchTo(ticketKey, repo.name, name)}>
+        <Button key={name} size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={() => switchTo(ticketKey, repo.name, name)}>
           {names.length > 1 ? `Switch to ${shortBranch(name)}` : 'Switch to ticket branch'}
         </Button>
       ))}
       {current?.name && canPull ? (
-        <Button size="sm" variant="outline" disabled={isBusy} onPress={() => pull(ticketKey, repo.name, current.name ?? '')}>Pull</Button>
+        <Button size="sm" variant="solid" tone="accent" disabled={isBusy} onPress={() => pull(ticketKey, repo.name, current.name ?? '')}>Pull</Button>
       ) : null}
       {repo.checkout === 'not-cloned' ? null : (
         <Button size="sm" variant="outline" icon="terminal" disabled={isBusy}
@@ -380,7 +421,7 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
             <Button key={`repo-mr-${iid}`} size="sm" variant="outline" onPress={() => shell.openExternal(url)}>{`Open !${iid}`}</Button>
           ))}
           {newMrs.map(({ name, url }) => (
-            <Button key={`repo-new-mr-${name}`} size="sm" variant="outline" onPress={() => shell.openExternal(url)}>
+            <Button key={`repo-new-mr-${name}`} size="sm" variant="solid" tone="accent" onPress={() => shell.openExternal(url)}>
               {newMrs.length > 1 && name ? `Create MR for ${shortBranch(name)}` : 'Create MR'}
             </Button>
           ))}
@@ -402,24 +443,30 @@ function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey
   const isOpen = read(openRepo) === repo.name
   const hasBranch = repo.branches.some((branch) => branch.name !== null)
   return (
-    <Stack gap="none">
-      <Row justify="between">
-        <Button size="sm" variant="ghost" icon={isOpen ? 'collapse' : 'expand'} onPress={() => toggleRepo(repo.name, hasBranch)}>
-          {repo.name}{repo.ignored ? ' (ignored)' : ''}
-        </Button>
-        <Text size="xs" tone={repo.stalled ? 'warning' : undefined} muted={!repo.stalled}>
-          {repo.lastCommitAt === null ? '' : <RelativeTime at={repo.lastCommitAt} format="short" />}
-          {repo.lastCommitUncertain ? ' ?' : ''}{repo.stalled ? ' stalled' : ''}
-        </Text>
-      </Row>
-      {checkout ? <Text size="xs" tone={isElsewhere ? 'warning' : undefined} muted={!isElsewhere}>{checkout}</Text> : null}
-      {repo.branches.map((branch) => (
-        <Text key={branch.name ?? ''} size="xs" muted>
-          {hasSeveral && branch.name ? `${shortBranch(branch.name)}: ` : ''}{describeBranch(branch, now, repo.stage === null)}
-        </Text>
-      ))}
-      {isOpen ? <RepoDetails repo={repo} hasBranch={hasBranch} ticketKey={ticketKey} /> : null}
-    </Stack>
+    <Panelled tone={isElsewhere ? 'warning' : isOpen ? 'accent' : undefined}>
+      <Stack gap="xs">
+        <Row justify="between">
+          <Button size="sm" variant="ghost" icon={isOpen ? 'collapse' : 'expand'} onPress={() => toggleRepo(repo.name, hasBranch)}>
+            {repo.name}{repo.ignored ? ' (ignored)' : ''}
+          </Button>
+          <Badge tone={stageTone(repo.stage)}>{repo.stage ? STAGE_NAMES[repo.stage] : 'Stage ?'}</Badge>
+        </Row>
+        <Row gap="xs">
+          {checkout ? isElsewhere ? <Badge tone="warning">{checkout}</Badge> : <Text size="xs" muted>{checkout}</Text> : null}
+          {repo.lastCommitAt === null ? null : (
+            <Text size="xs" muted><RelativeTime at={repo.lastCommitAt} format="short" />{repo.lastCommitUncertain ? ' ?' : ''}</Text>
+          )}
+          {repo.stalled ? <Badge tone="warning">stalled</Badge> : null}
+        </Row>
+        {repo.branches.map((branch) => (
+          <Stack key={branch.name ?? ''} gap="none">
+            {hasSeveral && branch.name ? <Text size="xs" weight="medium">{shortBranch(branch.name)}</Text> : null}
+            <Facts facts={branchFacts(branch, now, repo.stage === null)} />
+          </Stack>
+        ))}
+        {isOpen ? <RepoDetails repo={repo} hasBranch={hasBranch} ticketKey={ticketKey} /> : null}
+      </Stack>
+    </Panelled>
   )
 }
 
@@ -461,6 +508,7 @@ function EditRecord({ view }: { view: TicketView }) {
 function Ticket({ view }: { view: TicketView }) {
   const { counts, lastWork, record, url } = view
   const isBusyFetching = read(isFetching)
+  const nextTone: Tone = view.needs.length > 0 || view.stage === null ? 'warning' : stageTone(view.stage)
   return (
     <Stack gap="lg">
       <Stack gap="sm">
@@ -468,7 +516,7 @@ function Ticket({ view }: { view: TicketView }) {
           <Heading level={1}>{view.key}</Heading>
           <Row gap="sm">
             {url === null ? null : <Button size="sm" variant="ghost" onPress={() => shell.openExternal(url)}>Open ticket</Button>}
-            <Badge tone="accent">{view.stage ? STAGE_NAMES[view.stage] : 'Stage ?'}</Badge>
+            <Badge tone={stageTone(view.stage)}>{view.stage ? STAGE_NAMES[view.stage] : 'Stage ?'}</Badge>
           </Row>
         </Row>
         <Grid columns={3} gap="sm">
@@ -477,18 +525,20 @@ function Ticket({ view }: { view: TicketView }) {
           <Count label="Merged" value={counts.merged} view={view} />
         </Grid>
       </Stack>
-      <Card><Stack gap="none"><Text size="xs" muted>Next</Text><Text weight="semibold">{view.next}</Text></Stack></Card>
+      <Panelled tone={nextTone}>
+        <Stack gap="none"><Text size="xs" tone={nextTone} weight="semibold">Next</Text><Text weight="semibold">{view.next}</Text></Stack>
+      </Panelled>
       <Problems items={view.problems} />
       <Problems items={read(fetchProblems)} title="Some repos were not fetched" />
       {view.needs.length > 0 ? (
         <Stack gap="sm">
-          <Heading level={3}>Needs you</Heading>
+          <SectionTitle text="Needs you" count={view.needs.length} tone={view.needs.some((need) => need.isBroken) ? 'danger' : 'warning'} />
           {view.needs.map((need) => <Need key={`${need.repo} ${need.text}`} need={need} />)}
         </Stack>
       ) : null}
       {view.waiting.length > 0 ? (
         <Stack gap="sm">
-          <Heading level={3}>Waiting on others</Heading>
+          <SectionTitle text="Waiting on others" count={view.waiting.length} tone="accent" />
           {view.waiting.map((wait) => <Wait key={`${wait.url} ${wait.text}`} wait={wait} />)}
         </Stack>
       ) : null}
@@ -503,7 +553,7 @@ function Ticket({ view }: { view: TicketView }) {
         <Row justify="between">
           <Stack gap="none">
             <Heading level={3}>Repos</Heading>
-            <Text size="xs" muted>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text>
+            <Text size="xs" tone={view.rightBranch === counts.total ? 'success' : 'warning'}>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text>
           </Stack>
           <Button size="sm" variant="outline" disabled={isBusyFetching} onPress={() => fetchRepos(view.key)}>
             {isBusyFetching ? 'Fetching…' : 'Fetch'}

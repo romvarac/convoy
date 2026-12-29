@@ -19,7 +19,7 @@ export function sampleRepo(name: string, over: Partial<RepoView> = {}): RepoView
 export const SAMPLE: TicketView = {
   key: 'APP-179', url: 'https://jira.example.com/browse/APP-179', stage: 'code', counts: { total: 2, code: 1, ci: 1, merged: 0, unknown: 0 }, rightBranch: 1,
   next: 'Fix 1 item below',
-  needs: [{ repo: 'billing-service', text: 'no MR', url: 'https://gitlab.example.com/new-mr', linkText: 'Create MR' }],
+  needs: [{ repo: 'billing-service', text: 'no MR', url: 'https://gitlab.example.com/new-mr', linkText: 'Create MR', isBroken: false }],
   waiting: [{ repo: 'web-app', text: 'waiting for review', url: 'https://gitlab.example.com/g/x/-/merge_requests/12', linkText: 'Open !12', since: NOW - 2 * 24 * HOUR }],
   repos: [
     sampleRepo('billing-service', { checkout: 'other-branch', currentBranch: 'feature/APP-102-long', stage: 'code',

@@ -67,9 +67,9 @@ const STAGES: Stage[] = ['code', 'ci', 'open', 'merged']
 const CI_NOT_BLOCKING = new Set(['success', 'manual', 'none'])
 const CI_NEEDS_PERSON: Record<string, string> = { failed: 'CI failed', canceled: 'CI cancelled', skipped: 'CI skipped' }
 
-/** Lower shows first. */
+/** Lower shows first. Up to `conflict`, something is broken. */
 const URGENCY = { ci: 0, conflict: 1, comments: 2, pull: 3, push: 4, dirty: 5, noMr: 6, draft: 7, title: 8 }
-type Need = NeedView & { urgency: number }
+type Need = Omit<NeedView, 'isBroken'> & { urgency: number }
 
 const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 1)
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
@@ -270,7 +270,7 @@ export function buildTicket(input: TicketInput): TicketView {
     },
     rightBranch: repos.filter((repo) => repo.checkout === 'ok').length,
     next: nextStep(input, repos, needs.length, openMrs),
-    needs: needs.map(({ urgency: _, ...need }) => need),
+    needs: needs.map(({ urgency, ...need }) => ({ ...need, isBroken: urgency <= URGENCY.conflict })),
     waiting: counted.flatMap((repo) => repo.waiting)
       .sort((a, b) => (a.since ?? input.now) - (b.since ?? input.now) || a.repo.localeCompare(b.repo)),
     repos: built.map(({ view }) => view).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)),

@@ -1,7 +1,9 @@
 import { assert, test } from 'orca/testing'
-import { describeBranch, describeCheckout, describeFile } from './describe'
+import { branchFacts, describeCheckout, stageTone } from './describe'
 import { NOW, sampleRepo } from './fixture'
 
+const describeBranch = (...input: Parameters<typeof branchFacts>) => branchFacts(...input).map(({ text }) => text).join(' · ')
+const tones = (...input: Parameters<typeof branchFacts>) => Object.fromEntries(branchFacts(...input).map(({ text, tone }) => [text, tone]))
 const mr = sampleRepo('a').branches[0].mrs[0]
 const synced = { kind: 'counts', ahead: 0, behind: 0 } as const
 
@@ -38,10 +40,22 @@ test('shows open comments, an approval and how long the MR has been open', () =>
 test('says when the review could not be read', () => {
   assert.equal(describeBranch({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, review: null }] }, NOW), '!12 · CI passed · review ?')
 })
-test('describes a changed file', () => {
-  assert.equal(describeFile({ path: 'a', kind: 'changed', added: 120, removed: 14 }), '+120 −14')
-  assert.equal(describeFile({ path: 'a', kind: 'new', added: 88, removed: 0 }), 'new · +88')
-  assert.equal(describeFile({ path: 'a', kind: 'deleted', added: 0, removed: 5 }), 'deleted · −5')
-  assert.equal(describeFile({ path: 'a', kind: 'changed', added: null, removed: null }), 'binary')
-  assert.equal(describeFile({ path: 'a', kind: 'new', added: 0, removed: 0 }), 'new')
+test('colours a fact by what it asks of the person', () => {
+  const bad = { ...mr, ci: 'failed', conflict: 'yes' as const, review: { openComments: 1, hasReviewer: true, approved: true } }
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: { kind: 'counts', ahead: 0, behind: 11 }, mrs: [bad] }, NOW),
+    { 'pull 11': 'warning', '!12': undefined, 'CI failed': 'danger', conflict: 'danger', '1 open comment': 'warning', approved: 'success' })
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [mr] }, NOW), { '!12': undefined, 'CI passed': 'success' })
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'running' }] }, NOW), { '!12': undefined, 'CI running': 'accent' })
+  assert.deepEqual(tones({ name: 'b', createMrUrl: null, sync: synced, mrs: [{ ...mr, ci: 'manual', conflict: 'unknown' }] }, NOW),
+    { '!12': undefined, 'CI manual': undefined, 'conflict ?': undefined })
+})
+test('colours a missing MR only when GitLab was read, and a merged one as done', () => {
+  const none = { name: 'b', createMrUrl: null, sync: synced, mrs: [] }
+  assert.deepEqual(tones(none, NOW), { 'no MR': 'warning' })
+  assert.deepEqual(tones(none, NOW, true), { 'MR ?': undefined })
+  assert.deepEqual(tones({ ...none, sync: null, mrs: [{ ...mr, state: 'merged' }] }, NOW), { '!12 merged': 'success' })
+})
+test('colours the stages from waiting on the person to done', () => {
+  assert.deepEqual([stageTone('code'), stageTone('ci'), stageTone('open'), stageTone('merged'), stageTone(null)],
+    ['warning', 'accent', 'accent', 'success', 'neutral'])
 })

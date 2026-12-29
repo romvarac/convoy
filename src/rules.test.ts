@@ -267,3 +267,7 @@ test('new work after a merge links to creating its MR', () => {
   const t = build({ repos: [repo('a')], mrs: [mergedYesterday] })
   assert.deepEqual(t.needs.map((n) => [n.text, n.linkText]), [['new work without an MR', 'Create MR']])
 })
+test('marks failed CI and conflicts as broken, and nothing else', () => {
+  const t = build({ repos: [repo('a'), repo('b')], mrs: [mr('a', { ci: 'failed', conflict: 'yes', review: review({ openComments: 1 }) })] })
+  assert.deepEqual(t.needs.map((n) => [n.text, n.isBroken]), [['CI failed', true], ['resolve conflict', true], ['1 open comment', false], ['no MR', false]])
+})

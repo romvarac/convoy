@@ -59,9 +59,11 @@ export type BranchChanges = {
   removed: number
 }
 
-export type NeedView = { repo: string; text: string; url: string; linkText: string }
+export type LinkView = { repo: string; text: string; url: string; linkText: string }
+/** `isBroken`: something failed, rather than being left to do. */
+export type NeedView = LinkView & { isBroken: boolean }
 /** `since`: when the waiting began, if known. */
-export type WaitView = NeedView & { since: number | null }
+export type WaitView = LinkView & { since: number | null }
 export type Decision = { date: string; question: string; answer: string }
 
 /** What the person records about a ticket, kept in one JSON file per ticket. */
