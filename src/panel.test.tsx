@@ -1,6 +1,6 @@
 import { settings } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
-import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES } from './fixture'
+import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES, sampleRepo } from './fixture'
 import * as panel from './panel'
 import type { TicketRecord, TicketView } from './protocol'
 
@@ -9,11 +9,17 @@ const LIST = [{ key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'w
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; changesError?: string; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; changesError?: string; actError?: string; hold?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
   const changesAsked: string[] = []
+  const acts: [string, object][] = []
+  const act = (name: string, input: object) => {
+    acts.push([name, input])
+    if (options.actError) throw new Error(options.actError)
+    return { done: true as const }
+  }
   const context = options.branch ? { workspaceId: 'w', branch: options.branch, displayName: 'w', terminals: [] } : null
   const host = mockHost({
     settings: { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main', ...options.settings },
@@ -28,10 +34,14 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
         return { branches: [SAMPLE_CHANGES] }
       },
       'repo.diff': ({ path }) => ({ diff: `@@ diff of ${path}`, isCut: path.endsWith('service.go') }),
+      'repo.switch': async (input) => { await options.hold; return act('switch', input) },
+      'repo.pull': (input) => act('pull', input),
+      'repo.openFile': (input) => act('openFile', input),
+      'repo.openTerminal': (input) => act('openTerminal', input),
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
     }
   })
-  return { host, asked, saved, fetched, changesAsked, view: mount(panel, { host }) }
+  return { host, asked, saved, fetched, changesAsked, acts, view: mount(panel, { host }) }
 }
 
 test('lists tickets when the workspace has none, and opens one', async () => {
@@ -261,5 +271,87 @@ test('reads the changes of the open repo again on Refresh', async () => {
   await view.press({ text: 'web-app', type: 'Button' })
   await view.press({ label: 'Refresh' })
   assert.deepEqual(s.changesAsked, ['web-app', 'web-app'])
+  await view.unmount()
+})
+const BRANCH = 'feature/APP-179-x'
+const withSync = (sync: object, over: object = {}) => () => {
+  const repo = sampleRepo('web-app', over)
+  return { ...SAMPLE, waiting: [], needs: [], repos: [{ ...repo, branches: [{ ...repo.branches[0], sync } as typeof repo.branches[0]] }] }
+}
+test('switches a repo to the ticket branch, then reads the ticket again', async () => {
+  const s = start({ branch: BRANCH })
+  const view = await s.view
+  await view.press({ text: 'billing-service', type: 'Button' })
+  await view.press({ text: 'Switch to ticket branch' })
+  assert.deepEqual(s.acts, [['switch', { key: 'APP-179', repo: 'billing-service', branch: BRANCH }]])
+  assert.deepEqual(s.asked, ['APP-179', 'APP-179'])
+  await view.unmount()
+})
+test('offers no switch for a repo that is on its branch', async () => {
+  const view = await start({ branch: BRANCH }).view
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(view.find({ text: /^Switch/ }), null)
+  assert.equal(view.find({ text: 'Pull' }), null)
+  await view.unmount()
+})
+test('pulls a checked-out branch that is behind', async () => {
+  const s = start({ branch: BRANCH, ticket: withSync({ kind: 'counts', ahead: 0, behind: 11 }) })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Pull' })
+  assert.deepEqual(s.acts, [['pull', { key: 'APP-179', repo: 'web-app', branch: BRANCH }]])
+  await view.unmount()
+})
+test('offers no pull with commits of its own or on another branch', async () => {
+  for (const ticket of [withSync({ kind: 'counts', ahead: 1, behind: 11 }), withSync({ kind: 'fetch-needed' }, { currentBranch: 'master', checkout: 'other-branch' })]) {
+    const view = await start({ branch: BRANCH, ticket }).view
+    await view.press({ text: 'web-app', type: 'Button' })
+    assert.equal(view.find({ text: 'Pull' }), null)
+    await view.unmount()
+  }
+})
+test('says why an action was refused, next to the repo', async () => {
+  const s = start({ branch: BRANCH, actError: 'uncommitted files' })
+  const view = await s.view
+  await view.press({ text: 'billing-service', type: 'Button' })
+  await view.press({ text: 'Switch to ticket branch' })
+  assert.ok(view.find({ text: 'uncommitted files' }))
+  assert.deepEqual(s.asked, ['APP-179'])
+  await view.unmount()
+})
+test('opens a terminal in the repo', async () => {
+  const s = start({ branch: BRANCH })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Terminal' })
+  assert.deepEqual(s.acts, [['openTerminal', { repo: 'web-app' }]])
+  assert.deepEqual(s.asked, ['APP-179'])
+  await view.unmount()
+})
+test('opens a file only when its branch is checked out', async () => {
+  const s = start({ branch: BRANCH })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ label: 'internal/trip/service.go' })
+  await view.press({ text: 'Open file' })
+  assert.deepEqual(s.acts, [['openFile', { repo: 'web-app', path: 'internal/trip/service.go' }]])
+  await view.press({ text: 'billing-service', type: 'Button' })
+  await view.press({ label: 'internal/trip/service.go' })
+  assert.equal(view.find({ text: 'Open file' }), null)
+  await view.unmount()
+})
+test('reads the ticket again after a switch even when the repo was closed meanwhile', async () => {
+  let finish = () => {}
+  const s = start({ branch: BRANCH, hold: new Promise<void>((done) => { finish = done }) })
+  const view = await s.view
+  await view.press({ text: 'billing-service', type: 'Button' })
+  // Not awaited: an act resolves only once every answer is in, and this one is held back.
+  const acts = [view.press({ text: 'Switch to ticket branch' })]
+  await tick()
+  acts.push(view.press({ text: 'billing-service', type: 'Button' }))
+  await tick()
+  finish()
+  await Promise.all(acts)
+  assert.deepEqual(s.asked, ['APP-179', 'APP-179'])
   await view.unmount()
 })

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { ticketKeys } from './keys'
-import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo } from './git'
+import { fetchOrigin, findRepos, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 
 const ME = 'me@example.com'
 const OPTIONS = { keys: ticketKeys(['APP']), releaseBranch: 'master' }
@@ -206,7 +206,7 @@ test('fetches in a repo with everyday settings of its own', async () => {
   const { path, newest } = behind()
   for (const [name, value] of [['branch.x.vscode-merge-base', 'origin/master'], ['core.hooksPath', '.husky'], ['push.autoSetupRemote', 'true'],
     ['remote.origin.pushurl', 'git@gitlab.example.com:g/x.git'], ['remote.origin.glab-resolved-head', 'x'], ['extensions.worktreeConfig', 'true'],
-    ['submodule.x.active', 'true']]) git(path, ['config', name, value])
+    ['submodule.x.active', 'true'], ['lfs.repositoryFormatVersion', '0'], ['lfs.https://x/info/lfs.access', 'basic'], ['branch.x.rebase', 'true']]) git(path, ['config', name, value])
   await fetchOrigin(path)
   assert.equal(git(path, ['rev-parse', `origin/${BRANCH}`]), newest)
 })
@@ -278,3 +278,86 @@ test('does not run diff programs a repo names in its settings', async () => {
   await readDiff(path, BRANCH, 'keep.txt', 'master')
   assert.equal(existsSync(ran), false)
 })
+
+const branchOf = (path: string) => git(path, ['branch', '--show-current'])
+test('switches to a branch', async () => {
+  const { path } = clone()
+  git(path, ['checkout', '-q', 'master'])
+  await switchBranch(path, BRANCH)
+  assert.equal(branchOf(path), BRANCH)
+})
+test('does not switch with uncommitted files, new ones included', async () => {
+  const { path } = clone()
+  git(path, ['checkout', '-q', 'master'])
+  writeFileSync(join(path, 'new.txt'), 'mine')
+  await assert.rejects(switchBranch(path, BRANCH), /uncommitted files/)
+  assert.equal(branchOf(path), 'master')
+})
+test('does not create a branch when switching', async () => {
+  const { path } = clone()
+  git(path, ['update-ref', 'refs/remotes/origin/feature/other', 'HEAD'])
+  await assert.rejects(switchBranch(path, 'feature/other'))
+  assert.equal(branchOf(path), BRANCH)
+})
+test('pulls the newest commits, and keeps uncommitted work in other files', async () => {
+  const { path, newest } = behind()
+  writeFileSync(join(path, 'mine.txt'), 'unsaved work')
+  await pullBranch(path, BRANCH)
+  assert.equal(git(path, ['rev-parse', 'HEAD']), newest)
+  assert.equal(readFileSync(join(path, 'mine.txt'), 'utf8'), 'unsaved work')
+})
+test('does not pull over an uncommitted file', async () => {
+  const { root, path } = behind()
+  const other = join(root, 'other')
+  writeFileSync(join(other, 'same.txt'), 'theirs')
+  git(other, ['add', '.'])
+  commit(other, 'same file')
+  git(other, ['push', '-q', 'origin', BRANCH])
+  writeFileSync(join(path, 'same.txt'), 'mine')
+  const before = git(path, ['rev-parse', 'HEAD'])
+  await assert.rejects(pullBranch(path, BRANCH), /would be overwritten/)
+  assert.equal(git(path, ['rev-parse', 'HEAD']), before)
+  assert.equal(readFileSync(join(path, 'same.txt'), 'utf8'), 'mine')
+})
+test('does not pull a branch that has commits of its own', async () => {
+  const { path } = behind()
+  commit(path, 'mine')
+  const before = git(path, ['rev-parse', 'HEAD'])
+  await assert.rejects(pullBranch(path, BRANCH), /1 commit that GitLab does not have/)
+  assert.equal(git(path, ['rev-parse', 'HEAD']), before)
+})
+test('pulls only the branch that is checked out', async () => {
+  const { path } = behind()
+  git(path, ['checkout', '-q', 'master'])
+  await assert.rejects(pullBranch(path, BRANCH), /switch to it first/)
+})
+for (const [setting, attribute] of [['filter.x.smudge', 'filter=x'], ['merge.x.driver', 'merge=x']]) {
+  test(`does not change a repo whose own settings have ${setting}`, async () => {
+    const { root, path } = behind()
+    const { ran, script } = trap(root)
+    git(path, ['config', setting, script])
+    writeFileSync(join(path, '.git', 'info', 'attributes'), `* ${attribute}\n`)
+    await assert.rejects(switchBranch(path, 'master'), /own git settings/)
+    await assert.rejects(pullBranch(path, BRANCH), /own git settings/)
+    assert.equal(existsSync(ran), false)
+  })
+}
+test('does not run the hooks of a repo when switching or pulling', async () => {
+  const { root, path } = behind()
+  const { ran, script } = trap(root)
+  mkdirSync(join(path, '.git', 'hooks'), { recursive: true })
+  for (const hook of ['post-checkout', 'post-merge', 'reference-transaction']) writeFileSync(join(path, '.git', 'hooks', hook), `#!/bin/sh\nexec '${script}'\n`, { mode: 0o755 })
+  await pullBranch(path, BRANCH)
+  await switchBranch(path, 'master')
+  assert.equal(existsSync(ran), false)
+})
+for (const setting of ['lfs.customtransfer.x.path', 'lfs.standalonetransferagent', 'lfs.https://x.standalonetransferagent', 'lfs.extension.x.smudge',
+  'lfs.url', 'branch.x.mergeOptions', 'submodule.x.update']) {
+  test(`neither switches nor pulls in a repo whose own settings have ${setting}`, async () => {
+    const { path } = behind()
+    git(path, ['config', setting, 'anything'])
+    await assert.rejects(switchBranch(path, 'master'), /own git settings/)
+    await assert.rejects(pullBranch(path, BRANCH), /own git settings/)
+    assert.equal(branchOf(path), BRANCH)
+  })
+}

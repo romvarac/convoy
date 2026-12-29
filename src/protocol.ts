@@ -107,6 +107,12 @@ declare module 'orca' {
     'repo.changes': { input: { key: string; repo: string }; output: { branches: BranchChanges[] } }
     /** `isCut`: the diff was too long to show whole. */
     'repo.diff': { input: { key: string; repo: string; branch: string; path: string }; output: { diff: string; isCut: boolean } }
+    /** Checks out a branch of the ticket. Refused with uncommitted files. */
+    'repo.switch': { input: { key: string; repo: string; branch: string }; output: { done: true } }
+    /** Fetches, then moves the checked-out branch forward to origin's. Never merges. */
+    'repo.pull': { input: { key: string; repo: string; branch: string }; output: { done: true } }
+    'repo.openFile': { input: { repo: string; path: string }; output: { done: true } }
+    'repo.openTerminal': { input: { repo: string }; output: { done: true } }
     'ticket.get': { input: { key: string }; output: TicketView }
     'record.save': { input: { key: string; record: TicketRecord }; output: { saved: true } }
   }

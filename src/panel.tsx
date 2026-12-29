@@ -26,6 +26,8 @@ const changes = atom<BranchChanges[] | null>(null)
 const openFile = atom<{ branch: string; path: string } | null>(null)
 const diff = atom<{ diff: string; isCut: boolean } | null>(null)
 const repoFailure = atom<string | null>(null)
+/** An action is changing files, so no other may start. */
+const isActing = atom(false)
 const failure = atom<string | null>(null)
 /** Settings to fill in before anything can be read. */
 const missing = atom<SettingProblem[]>([])
@@ -102,6 +104,23 @@ function showFile(branch: string, path: string): Promise<void> {
   set(diff, null)
   return askRepo(() => plugin.request('repo.diff', input), (answer) => set(diff, answer))
 }
+
+/** Runs an action on the open repo; `isChange`: it alters the repo, so everything is read again. */
+async function act(action: () => Promise<unknown>, isChange: boolean): Promise<void> {
+  if (read(isActing)) return
+  set(isActing, true)
+  let isDone = false
+  // Noted here, as the answer is not shown when the repo was closed meanwhile.
+  await askRepo(() => action().then(() => { isDone = true }), () => {})
+  set(isActing, false)
+  if (isDone && isChange) await load()
+}
+
+const changeOptions = { timeoutMs: FETCH_TIMEOUT_MS }
+const switchTo = (key: string, repo: string, branch: string) =>
+  act(() => plugin.request('repo.switch', { key, repo, branch }, changeOptions), true)
+const pull = (key: string, repo: string, branch: string) =>
+  act(() => plugin.request('repo.pull', { key, repo, branch }, changeOptions), true)
 
 function open(key: string | null): Promise<void> {
   set(selected, key)
@@ -285,11 +304,16 @@ function Need({ need }: { need: NeedView }) {
   )
 }
 
-function Diff({ path }: { path: string }) {
+function Diff({ repo, branch, path }: { repo: RepoView; branch: string; path: string }) {
   const value = read(diff)
   return (
     <Stack gap="xs">
-      <Row><Button size="sm" variant="ghost" onPress={() => { set(openFile, null); set(repoFailure, null) }}>All files</Button></Row>
+      <Row justify="between">
+        <Button size="sm" variant="ghost" onPress={() => { set(openFile, null); set(repoFailure, null) }}>All files</Button>
+        {repo.currentBranch === branch ? (
+          <Button size="sm" variant="outline" onPress={() => act(() => plugin.request('repo.openFile', { repo: repo.name, path }), false)}>Open file</Button>
+        ) : null}
+      </Row>
       <Text size="xs" weight="medium">{path}</Text>
       {value ? <CodeView code={value.diff} language="diff" label={path} maxHeight="lg" /> : null}
       {value?.isCut ? <Text size="xs" muted>This diff is too long to show whole. Open the MR for the rest.</Text> : null}
@@ -316,7 +340,32 @@ function Changes({ value, isNamed }: { value: BranchChanges; isNamed: boolean })
   )
 }
 
-function RepoDetails({ repo, hasBranch }: { repo: RepoView; hasBranch: boolean }) {
+function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string }) {
+  const isBusy = read(isActing)
+  const names = repo.branches.flatMap(({ name }) => name ?? [])
+  const elsewhere = repo.stage === 'merged' ? [] : names.filter((name) => name !== repo.currentBranch)
+  const current = repo.branches.find(({ name }) => name !== null && name === repo.currentBranch)
+  const sync = current?.sync
+  const canPull = sync?.kind === 'fetch-needed' || (sync?.kind === 'counts' && sync.behind > 0 && sync.ahead === 0)
+  return (
+    <Row gap="sm">
+      {elsewhere.map((name) => (
+        <Button key={name} size="sm" variant="outline" disabled={isBusy} onPress={() => switchTo(ticketKey, repo.name, name)}>
+          {names.length > 1 ? `Switch to ${shortBranch(name)}` : 'Switch to ticket branch'}
+        </Button>
+      ))}
+      {current?.name && canPull ? (
+        <Button size="sm" variant="outline" disabled={isBusy} onPress={() => pull(ticketKey, repo.name, current.name ?? '')}>Pull</Button>
+      ) : null}
+      {repo.checkout === 'not-cloned' ? null : (
+        <Button size="sm" variant="outline" icon="terminal" disabled={isBusy}
+          onPress={() => act(() => plugin.request('repo.openTerminal', { repo: repo.name }), false)}>Terminal</Button>
+      )}
+    </Row>
+  )
+}
+
+function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch: boolean; ticketKey: string }) {
   const value = read(changes)
   const file = read(openFile)
   const error = read(repoFailure)
@@ -336,16 +385,17 @@ function RepoDetails({ repo, hasBranch }: { repo: RepoView; hasBranch: boolean }
             </Button>
           ))}
         </Row>
+        <RepoActions repo={repo} ticketKey={ticketKey} />
         {error ? <Text size="xs" tone="danger">{error}</Text> : null}
         {isWaiting ? <Spinner label="Reading changes" /> : null}
         {hasBranch ? null : <Text size="xs" muted>No local branch, so there are no changes to show.</Text>}
-        {file ? <Diff path={file.path} /> : value?.map((item) => <Changes key={item.branch} value={item} isNamed={value.length > 1} />)}
+        {file ? <Diff repo={repo} branch={file.branch} path={file.path} /> : value?.map((item) => <Changes key={item.branch} value={item} isNamed={value.length > 1} />)}
       </Stack>
     </Box>
   )
 }
 
-function Repo({ repo, now }: { repo: RepoView; now: number }) {
+function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey: string }) {
   const checkout = describeCheckout(repo)
   const isElsewhere = repo.checkout === 'other-branch' && repo.stage !== 'merged'
   const hasSeveral = repo.branches.length > 1
@@ -368,7 +418,7 @@ function Repo({ repo, now }: { repo: RepoView; now: number }) {
           {hasSeveral && branch.name ? `${shortBranch(branch.name)}: ` : ''}{describeBranch(branch, now, repo.stage === null)}
         </Text>
       ))}
-      {isOpen ? <RepoDetails repo={repo} hasBranch={hasBranch} /> : null}
+      {isOpen ? <RepoDetails repo={repo} hasBranch={hasBranch} ticketKey={ticketKey} /> : null}
     </Stack>
   )
 }
@@ -459,7 +509,7 @@ function Ticket({ view }: { view: TicketView }) {
             {isBusyFetching ? 'Fetching…' : 'Fetch'}
           </Button>
         </Row>
-        {view.repos.map((repo) => <Repo key={repo.name} repo={repo} now={view.readAt} />)}
+        {view.repos.map((repo) => <Repo key={repo.name} repo={repo} now={view.readAt} ticketKey={view.key} />)}
       </Stack>
       <Stack gap="sm">
         <Heading level={3}>Decisions</Heading>

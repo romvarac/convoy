@@ -10,6 +10,8 @@ import type { GitBranch, GitRepo } from './rules'
 const LOCAL = 'refs/heads/'
 const ORIGIN = 'refs/remotes/origin/'
 const FETCH_TIMEOUT_MS = 45_000
+// Long, as stopping git halfway would leave files of both branches.
+const CHANGE_TIMEOUT_MS = 60_000
 const SKIPPED_FOLDERS = new Set(['node_modules'])
 
 /** Repos up to two folders below `root`. */
@@ -46,11 +48,15 @@ async function ownSettings(path: string): Promise<string[]> {
 // `[^]` rather than `.` in both, as a name can hold line separators.
 const RUNS_ON_STATUS = /^filter\.[^]*\.(clean|process)$/
 /**
- * A list of what is allowed, as fetching connects and signs in: other settings can start programs,
- * send the sign-in through a proxy or turn off certificate checks, and git keeps adding more.
+ * For fetching and changing files. A list of what is allowed: other settings can start programs, send
+ * the sign-in through a proxy or turn off certificate checks, and git keeps adding more.
  */
-const SAFE_ON_FETCH = new RegExp(`^(${[
-  '(branch|submodule|extensions|push|pull|rebase|user|lfs)\\.[^]*',
+const SAFE_SETTINGS = new RegExp(`^(${[
+  '(extensions|push|pull|rebase|user)\\.[^]*',
+  'branch\\.[^]*\\.(remote|merge|rebase|pushremote|description|vscode-merge-base|gh-merge-base)',
+  'submodule\\.[^]*\\.(active|url|branch)',
+  // Only what LFS writes itself: its other settings can name programs, which checking out files starts.
+  'lfs\\.(repositoryformatversion|[^]*\\.(access|locksverify))',
   'core\\.(bare|filemode|ignorecase|precomposeunicode|symlinks|longpaths|autocrlf|eol|safecrlf|logallrefupdates|repositoryformatversion)',
   // Overridden on every call.
   'core\\.(hookspath|fsmonitor)',
@@ -59,6 +65,11 @@ const SAFE_ON_FETCH = new RegExp(`^(${[
   // What they include is in the list as well.
   'include\\.path|includeif\\.[^]*\\.path'
 ].join('|')})$`)
+
+async function requireSafeSettings(path: string, action: string): Promise<void> {
+  const unsafe = (await ownSettings(path)).find((name) => !SAFE_SETTINGS.test(name))
+  if (unsafe) throw new Error(`not ${action}, as its own git settings have ${JSON.stringify(unsafe)}, which may be unsafe`)
+}
 
 async function readStatus(path: string): Promise<string> {
   const filter = (await ownSettings(path)).find((name) => RUNS_ON_STATUS.test(name))
@@ -69,8 +80,7 @@ async function readStatus(path: string): Promise<string> {
 
 /** Updates `origin/*` only, whatever refspec the repo sets: that could write to its branches. */
 export async function fetchOrigin(path: string): Promise<void> {
-  const unsafe = (await ownSettings(path)).find((name) => !SAFE_ON_FETCH.test(name))
-  if (unsafe) throw new Error(`not fetched, as its own git settings have ${JSON.stringify(unsafe)}, which may be unsafe`)
+  await requireSafeSettings(path, 'fetched')
   await run('git', [
     'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance',
     // Empty: otherwise the repo's own refspec is applied as well.
@@ -222,4 +232,22 @@ export async function readDiff(
   if (Buffer.byteLength(diff) <= DIFF_MAX_BYTES) return { diff, isCut: false }
   const head = Buffer.from(diff).subarray(0, DIFF_MAX_BYTES)
   return { diff: head.subarray(0, head.lastIndexOf('\n') + 1).toString(), isCut: true }
+}
+
+/** Checks out a local branch. Any uncommitted file stops it, so work never moves to another branch. */
+export async function switchBranch(path: string, branch: string): Promise<void> {
+  await requireSafeSettings(path, 'switched')
+  if (await readStatus(path)) throw new Error('not switched: this repo has uncommitted files')
+  await run('git', ['switch', '--quiet', '--no-guess', '--no-recurse-submodules', branch], path, CHANGE_TIMEOUT_MS)
+}
+
+/** Only ever moves forward. Git itself refuses when that would overwrite an uncommitted file. */
+export async function pullBranch(path: string, branch: string): Promise<void> {
+  const current = (await run('git', ['branch', '--show-current'], path)).trim()
+  if (current !== branch) throw new Error(`not pulled: ${branch} is not checked out, so switch to it first`)
+  await fetchOrigin(path)
+  const target = `${ORIGIN}${branch}`
+  const own = Number(await run('git', ['rev-list', '--count', `${target}..HEAD`], path))
+  if (own > 0) throw new Error(`not pulled: the branch has ${own} commit${own === 1 ? '' : 's'} that GitLab does not have`)
+  await run('git', ['merge', '--ff-only', '--quiet', '--no-autostash', '--no-verify-signatures', target], path, CHANGE_TIMEOUT_MS)
 }

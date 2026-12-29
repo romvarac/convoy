@@ -1,7 +1,8 @@
 /// <reference types="node" />
-import { basename } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { basename, join, relative, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo } from './git'
+import { fetchOrigin, findRepos, pullBranch, readBranchKeys, readChanges, readDiff, readRepo, switchBranch } from './git'
 import { readMrs, type Get } from './gitlab'
 import type { Config } from './config'
 import type { TicketKeys } from './keys'
@@ -101,14 +102,57 @@ async function fetchTicket({ loadConfig, records }: Deps, text: string): Promise
   return { problems: problems.sort() }
 }
 
-/** Finds a repo by the name the panel shows, and the ticket's branches in it. */
+/** Finds a repo by the name the panel shows. */
+async function findRepo({ root }: Config, repo: string): Promise<string> {
+  const path = (await findRepos(root)).find((candidate) => basename(candidate) === repo)
+  if (!path) throw new Error(`no repo ${repo} in the repos folder`)
+  return path
+}
+
 async function findBranches(config: Config, text: string, repo: string) {
   const key = requireKey(config.keys, text)
-  const path = (await findRepos(config.root)).find((candidate) => basename(candidate) === repo)
-  if (!path) throw new Error(`no repo ${repo} in the repos folder`)
+  const path = await findRepo(config, repo)
   const { branches } = await readRepo(path, key, config)
   return { key, path, names: branches.map((branch) => branch.name) }
 }
+
+/** The repo's path, once `branch` is known to be one of the ticket's. */
+async function requireBranch(config: Config, input: { key: string; repo: string; branch: string }): Promise<string> {
+  const { key, path, names } = await findBranches(config, input.key, input.repo)
+  if (!names.includes(input.branch)) throw new Error(`${input.branch} is not a branch of ${key}`)
+  return path
+}
+
+const isInside = (path: string, folder: string) => path === folder || path.startsWith(folder + sep)
+
+/** The innermost workspace of this computer that holds `path`: Orca opens files and terminals in one. */
+async function findWorkspace(orca: OrcaWorkerApi, path: string, { root }: Config) {
+  const { workspaces } = await orca.host.call('workspace.list')
+  const [nearest] = workspaces
+    .filter((workspace) => (workspace.hostId ?? 'local') === 'local' && isInside(path, workspace.path))
+    .sort((a, b) => b.path.length - a.path.length)
+  if (!nearest) throw new Error(`Add ${root} to Orca as a project first`)
+  return nearest
+}
+
+async function openFile(orca: OrcaWorkerApi, config: Config, repo: string, file: string): Promise<void> {
+  const folder = await findRepo(config, repo)
+  const path = join(folder, file)
+  const real = await realpath(path).catch(() => null)
+  if (real === null || !isInside(real, await realpath(folder))) throw new Error(`${file} is not in ${repo} now`)
+  const workspace = await findWorkspace(orca, path, config)
+  await orca.host.call('editor.open', { workspaceId: workspace.id, path: relative(workspace.path, path) })
+}
+
+async function openTerminal(orca: OrcaWorkerApi, config: Config, repo: string): Promise<void> {
+  const path = await findRepo(config, repo)
+  const { id: workspaceId } = await findWorkspace(orca, path, config)
+  const command = `cd '${path.replaceAll("'", "'\\''")}'`
+  const { terminalId } = await orca.host.call('terminal.create', { workspaceId, title: repo, command })
+  await orca.host.call('terminal.focus', { terminalId })
+}
+
+const DONE = { done: true } as const
 
 export function register(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('tickets.list', () => listTickets(deps))
@@ -119,11 +163,25 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
     const { path, names } = await findBranches(config, key, repo)
     return { branches: await Promise.all(names.map((name) => readChanges(path, name, config.releaseBranch))) }
   })
-  orca.panels.handle('repo.diff', async ({ key, repo, branch, path: file }) => {
+  orca.panels.handle('repo.diff', async (input) => {
     const config = await deps.loadConfig()
-    const { key: ticket, path, names } = await findBranches(config, key, repo)
-    if (!names.includes(branch)) throw new Error(`${branch} is not a branch of ${ticket}`)
-    return readDiff(path, branch, file, config.releaseBranch)
+    return readDiff(await requireBranch(config, input), input.branch, input.path, config.releaseBranch)
+  })
+  orca.panels.handle('repo.switch', async (input) => {
+    await switchBranch(await requireBranch(await deps.loadConfig(), input), input.branch)
+    return DONE
+  })
+  orca.panels.handle('repo.pull', async (input) => {
+    await pullBranch(await requireBranch(await deps.loadConfig(), input), input.branch)
+    return DONE
+  })
+  orca.panels.handle('repo.openFile', async ({ repo, path }) => {
+    await openFile(orca, await deps.loadConfig(), repo, path)
+    return DONE
+  })
+  orca.panels.handle('repo.openTerminal', async ({ repo }) => {
+    await openTerminal(orca, await deps.loadConfig(), repo)
+    return DONE
   })
   orca.panels.handle('record.save', async ({ key, record }) => {
     const { keys } = await deps.loadConfig()

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -8,7 +8,7 @@ import { ticketKeys } from './keys'
 import { register } from './service'
 
 const NOW = Date.parse('2026-12-29T04:00:00Z')
-function setup(branches: Record<string, string>) {
+function setup(branches: Record<string, string>, options: { workspaces?: string[] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'convoy-svc-'))
   for (const [name, branch] of Object.entries(branches)) {
     const path = join(root, 'code', name)
@@ -23,8 +23,19 @@ function setup(branches: Record<string, string>) {
   const get = async (path: string) => { calls.push(path); return [] }
   const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', keys: ticketKeys(['APP']), ticketUrl: 'https://jira.example.com/browse/' }
   const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, now: () => NOW }
-  const start = () => mountWorker({ default: (orca) => register(orca, deps) }, { host: mockHost() })
-  return { calls, config, start }
+  const host = mockHost({
+    capabilities: ['workspace:read', 'workspace:write', 'terminal:send'],
+    results: {
+      'workspace.list': { truncated: false, workspaces: [
+        { id: 'far', kind: 'folder', name: 'far', path: join(root, 'code'), branch: null, hostId: 'ssh:x' },
+        { id: 'other', kind: 'folder', name: 'other', path: join(root, 'co'), branch: null, hostId: 'local' },
+        ...(options.workspaces ?? ['.', 'code']).map((folder) => ({ id: folder, kind: 'folder', name: folder, path: join(root, folder), branch: null, hostId: 'local' }))
+      ] },
+      'editor.open': { opened: true }, 'terminal.create': { terminalId: 't1' }, 'terminal.focus': { focused: true }
+    }
+  })
+  const start = () => mountWorker({ default: (orca) => register(orca, deps) }, { host })
+  return { root, calls, config, host, start }
 }
 
 test('lists tickets newest first without calling GitLab', async () => {
@@ -77,4 +88,41 @@ test('shows changes only for branches of the ticket, in a repo it knows', async 
     { branches: [{ branch: 'feature/APP-1', files: [], fileCount: 0, added: 0, removed: 0 }] })
   await assert.rejects(() => worker.request('repo.changes', { key: 'APP-1', repo: '../x' }), /no repo/)
   await assert.rejects(() => worker.request('repo.diff', { key: 'APP-1', repo: 'b', branch: 'feature/APP-2', path: 'x' }), /not a branch of APP-1/)
+})
+test('switches only to a branch of the ticket', async () => {
+  const s = setup({ a: 'feature/APP-1' })
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: join(s.config.root, 'a'), encoding: 'utf8' }).trim()
+  git('branch', 'feature/APP-2')
+  git('checkout', '-q', '-b', 'master')
+  const worker = await s.start()
+  await assert.rejects(() => worker.request('repo.switch', { key: 'APP-1', repo: 'a', branch: 'feature/APP-2' }), /not a branch of APP-1/)
+  await worker.request('repo.switch', { key: 'APP-1', repo: 'a', branch: 'feature/APP-1' })
+  assert.equal(git('branch', '--show-current'), 'feature/APP-1')
+})
+test('opens a file in the nearest workspace on this computer', async () => {
+  const s = setup({ a: 'feature/APP-1' })
+  writeFileSync(join(s.config.root, 'a', 'x.txt'), 'x')
+  await (await s.start()).request('repo.openFile', { repo: 'a', path: 'x.txt' })
+  assert.deepEqual(s.host.callsOf('editor.open'), [{ workspaceId: 'code', path: 'a/x.txt' }])
+})
+test('opens only files that are there, inside the repo', async () => {
+  const s = setup({ a: 'feature/APP-1' })
+  writeFileSync(join(s.config.root, 'secret'), 'x')
+  const worker = await s.start()
+  await assert.rejects(() => worker.request('repo.openFile', { repo: 'a', path: '../secret' }), /not in a/)
+  await assert.rejects(() => worker.request('repo.openFile', { repo: 'a', path: 'gone.txt' }), /not in a/)
+  assert.deepEqual(s.host.callsOf('editor.open'), [])
+})
+test('opens and shows a terminal in the repo folder, whatever its name', async () => {
+  const name = "it's $(touch x)"
+  const s = setup({ [name]: 'feature/APP-1' })
+  await (await s.start()).request('repo.openTerminal', { repo: name })
+  const quoted = `'${join(s.config.root, name).replace("it's", "it'\\''s")}'`
+  assert.deepEqual(s.host.callsOf('terminal.create'), [{ workspaceId: 'code', title: name, command: `cd ${quoted}` }])
+  assert.deepEqual(s.host.callsOf('terminal.focus'), [{ terminalId: 't1' }])
+})
+test('says which folder to open in Orca when no workspace holds the repo', async () => {
+  const s = setup({ a: 'feature/APP-1' }, { workspaces: [] })
+  const worker = await s.start()
+  await assert.rejects(() => worker.request('repo.openTerminal', { repo: 'a' }), /Add .*code to Orca/)
 })

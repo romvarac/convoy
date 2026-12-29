@@ -3,9 +3,14 @@
 An Orca sidebar panel that shows one ticket across all its repos: which branch each repo is on, its
 merge requests and CI, what to do next, and your notes and decisions.
 
-Convoy never changes your branches, your files or GitLab. It writes your notes, to
-`~/.local/share/convoy/<ticket>.json`. Its **Fetch** button runs `git fetch` in the ticket's repos, which
-updates only what git knows of GitLab (`origin/*`).
+Convoy never changes GitLab, and changes a repo only when you press one of these:
+
+- **Fetch** updates what git knows of GitLab (`origin/*`) in the ticket's repos.
+- **Switch** checks out a branch of the ticket. It refuses when the repo has uncommitted files.
+- **Pull** fetches, then moves the branch forward. It refuses when the branch has commits GitLab does not
+  have, or when it would overwrite an uncommitted file.
+
+These do not run the repo's git hooks. Your notes are kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Needs
 
@@ -15,13 +20,14 @@ updates only what git knows of GitLab (`origin/*`).
 
 ## Add it to Orca
 
-Current version: [v0.1.6](https://github.com/romvarac/convoy/releases/tag/v0.1.6)
+Current version: [v0.1.7](https://github.com/romvarac/convoy/releases/tag/v0.1.7)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.6
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.7
 ```
 
-Convoy runs its own code as your user, and reads your Orca projects, workspaces and terminals. So Orca
+Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
+in the editor, and opens terminals for its **Terminal** button. So Orca
 first lists that access and prints the same command with `--approve` added. Run that one to install.
 
 Then fill in Settings → Plugins → Convoy:
