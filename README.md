@@ -12,14 +12,16 @@ Convoy never changes a repo or GitLab. It writes only your notes, to
 - [`glab`](https://gitlab.com/gitlab-org/cli), signed in to your GitLab (`glab auth status`)
 - Ticket keys in branch names, such as `feature/APP-179-checkout`
 
-## Load it
+## Add it to Orca
+
+Current version: [v0.1.2](https://github.com/romvarac/convoy/releases/tag/v0.1.2)
 
 ```sh
-orca plugin dev load .
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.2
 ```
 
-Orca prints the access it asks for and the command that approves it. It runs its own code as your user,
-and reads your workspace names and branches.
+Convoy runs its own code as your user, and reads your Orca projects, workspaces and terminals. So Orca
+first lists that access and prints the same command with `--approve` added. Run that one to install.
 
 Then fill in Settings → Plugins → Convoy:
 
@@ -44,6 +46,7 @@ Then fill in Settings → Plugins → Convoy:
 
 ```sh
 npm install      # typings only
+orca plugin dev load .   # use this folder in Orca
 npm test         # rules, git (temporary repos), GitLab (saved answer shapes), worker and panel
 npm run check    # types, then draws the sample states in src/panel.check.ts
 ```
