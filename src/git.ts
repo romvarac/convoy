@@ -4,6 +4,7 @@ import { readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { run } from './exec'
 import type { TicketKeys } from './keys'
+import type { BranchChanges, ChangedFile } from './protocol'
 import type { GitBranch, GitRepo } from './rules'
 
 const LOCAL = 'refs/heads/'
@@ -165,4 +166,60 @@ export async function readBranchKeys(path: string, keys: TicketKeys): Promise<{ 
     for (const key of keys.findIn(ref.name)) newest.set(key, Math.max(ref.at, newest.get(key) ?? 0))
   }
   return [...newest].map(([key, lastCommitAt]) => ({ key, lastCommitAt }))
+}
+
+// No renames: a renamed file shows as deleted and new. A repo's own diff programs never run.
+const DIFF = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short']
+// Orca draws at most 16 KiB in one text, and 5000 elements in a panel.
+const DIFF_MAX_BYTES = 15_500
+const FILES_MAX = 200
+
+/** From where the branch left the release branch to its newest local commit. */
+async function readRange(path: string, branch: string, releaseBranch: string): Promise<[string, string]> {
+  const [locals, origins] = await Promise.all([readRefs(path, LOCAL), readRefs(path, ORIGIN)])
+  const tip = locals.find((ref) => ref.name === branch)
+  if (!tip) throw new Error(`no branch ${branch} here`)
+  const released = origins.find((ref) => ref.name === releaseBranch)
+  if (!released) throw new Error(`no origin/${releaseBranch} here; check the Release branch setting, or fetch`)
+  return [(await run('git', ['merge-base', released.sha, tip.sha], path)).trim(), tip.sha]
+}
+
+const KINDS: Record<string, ChangedFile['kind']> = { A: 'new', D: 'deleted' }
+
+export async function readChanges(path: string, branch: string, releaseBranch: string): Promise<BranchChanges> {
+  const range = await readRange(path, branch, releaseBranch)
+  const fields = (await run('git', [...DIFF, '--raw', '--numstat', '-z', ...range], path)).split('\0')
+  const kinds = new Map<string, ChangedFile['kind']>()
+  const files: ChangedFile[] = []
+  for (let i = 0; i < fields.length; i++) {
+    // Raw entries come first, `:modes shas STATUS` and then the path; numstat has all in one field.
+    if (fields[i].startsWith(':')) {
+      const status = fields[i].slice(-1)
+      kinds.set(fields[++i], KINDS[status] ?? 'changed')
+      continue
+    }
+    const match = /^(\d+|-)\t(\d+|-)\t([^]+)$/.exec(fields[i])
+    if (!match) continue
+    const count = (text: string) => (text === '-' ? null : Number(text))
+    files.push({ path: match[3], kind: kinds.get(match[3]) ?? 'changed', added: count(match[1]), removed: count(match[2]) })
+  }
+  const total = (side: 'added' | 'removed') => files.reduce((sum, file) => sum + (file[side] ?? 0), 0)
+  return { branch, files: files.slice(0, FILES_MAX), fileCount: files.length, added: total('added'), removed: total('removed') }
+}
+
+export async function readDiff(
+  path: string,
+  branch: string,
+  file: string,
+  releaseBranch: string
+): Promise<{ diff: string; isCut: boolean }> {
+  const range = await readRange(path, branch, releaseBranch)
+  const out = await run('git', ['--literal-pathspecs', ...DIFF, ...range, '--', file], path)
+  if (!out) throw new Error(`no changes in ${file}`)
+  // The lines before the first change only repeat the path.
+  const start = out.search(/^(@@|Binary files)/m)
+  const diff = start === -1 ? out : out.slice(start)
+  if (Buffer.byteLength(diff) <= DIFF_MAX_BYTES) return { diff, isCut: false }
+  const head = Buffer.from(diff).subarray(0, DIFF_MAX_BYTES)
+  return { diff: head.subarray(0, head.lastIndexOf('\n') + 1).toString(), isCut: true }
 }

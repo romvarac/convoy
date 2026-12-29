@@ -1,11 +1,11 @@
 import {
-  atom, Badge, Box, Button, Callout, Card, Checkbox, Collapsible, EmptyState, Grid, Heading, host, IconButton, Input, List,
+  atom, Badge, Box, Button, Callout, Card, Checkbox, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, Input, List,
   ListItem, on, plugin, Progress, read, RelativeTime, Row, set, settings, shell, Spinner, Stack, Text, Textarea, type PanelContext
 } from 'orca'
-import { describeBranch, describeCheckout, shortBranch } from './describe'
+import { describeBranch, describeCheckout, describeFile, describeLines, shortBranch } from './describe'
 import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { ticketKeys } from './keys'
-import type { NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView, WaitView } from './protocol'
+import type { BranchChanges, NeedView, RepoView, Stage, TicketListItem, TicketRecord, TicketView, WaitView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
 const REQUEST_TIMEOUT_MS = 90_000
@@ -20,6 +20,12 @@ const list = atom<{ tickets: TicketListItem[]; problems: string[] } | null>(null
 const isLoading = atom(false)
 const isFetching = atom(false)
 const fetchProblems = atom<string[]>([])
+/** The repo whose changes are shown, one at a time; what is below belongs to it. */
+const openRepo = atom<string | null>(null)
+const changes = atom<BranchChanges[] | null>(null)
+const openFile = atom<{ branch: string; path: string } | null>(null)
+const diff = atom<{ diff: string; isCut: boolean } | null>(null)
+const repoFailure = atom<string | null>(null)
 const failure = atom<string | null>(null)
 /** Settings to fill in before anything can be read. */
 const missing = atom<SettingProblem[]>([])
@@ -45,7 +51,9 @@ async function load(): Promise<void> {
       if (mine === latestLoad) set(list, value)
     } else {
       const value = await plugin.request('ticket.get', { key }, { timeoutMs: REQUEST_TIMEOUT_MS })
-      if (mine === latestLoad) set(ticket, value)
+      if (mine !== latestLoad) return
+      set(ticket, value)
+      if (read(openRepo) !== null) void loadChanges()
     }
   } catch (error) {
     if (mine === latestLoad) set(failure, (error as Error).message)
@@ -54,10 +62,52 @@ async function load(): Promise<void> {
   }
 }
 
+function showRepo(name: string | null): void {
+  set(openRepo, name)
+  set(changes, null)
+  set(openFile, null)
+  set(diff, null)
+  set(repoFailure, null)
+}
+
+/** Runs `ask`, and drops its answer when another repo or file was opened meanwhile. */
+async function askRepo<T>(ask: () => Promise<T>, show: (answer: T) => void): Promise<void> {
+  const ticketKey = read(selected)
+  const repo = read(openRepo)
+  const file = read(openFile)
+  const isCurrent = () => read(selected) === ticketKey && read(openRepo) === repo && read(openFile) === file
+  set(repoFailure, null)
+  try {
+    const answer = await ask()
+    if (isCurrent()) show(answer)
+  } catch (error) {
+    if (isCurrent()) set(repoFailure, (error as Error).message)
+  }
+}
+
+function loadChanges(): Promise<void> {
+  const input = { key: read(selected) ?? '', repo: read(openRepo) ?? '' }
+  return askRepo(() => plugin.request('repo.changes', input), ({ branches }) => set(changes, branches))
+}
+
+function toggleRepo(name: string, hasBranch: boolean): Promise<void> | void {
+  if (read(openRepo) === name) return showRepo(null)
+  showRepo(name)
+  if (hasBranch) return loadChanges()
+}
+
+function showFile(branch: string, path: string): Promise<void> {
+  const input = { key: read(selected) ?? '', repo: read(openRepo) ?? '', branch, path }
+  set(openFile, { branch, path })
+  set(diff, null)
+  return askRepo(() => plugin.request('repo.diff', input), (answer) => set(diff, answer))
+}
+
 function open(key: string | null): Promise<void> {
   set(selected, key)
   set(ticket, null)
   set(fetchProblems, [])
+  showRepo(null)
   set(newNote, '')
   set(question, '')
   set(answer, '')
@@ -235,14 +285,78 @@ function Need({ need }: { need: NeedView }) {
   )
 }
 
+function Diff({ path }: { path: string }) {
+  const value = read(diff)
+  return (
+    <Stack gap="xs">
+      <Row><Button size="sm" variant="ghost" onPress={() => { set(openFile, null); set(repoFailure, null) }}>All files</Button></Row>
+      <Text size="xs" weight="medium">{path}</Text>
+      {value ? <CodeView code={value.diff} language="diff" label={path} maxHeight="lg" /> : null}
+      {value?.isCut ? <Text size="xs" muted>This diff is too long to show whole. Open the MR for the rest.</Text> : null}
+    </Stack>
+  )
+}
+
+function Changes({ value, isNamed }: { value: BranchChanges; isNamed: boolean }) {
+  const { branch, files, fileCount, added, removed } = value
+  const summary = [`${fileCount} ${fileCount === 1 ? 'file' : 'files'}`, describeLines(added, removed)].filter(Boolean).join(' · ')
+  return (
+    <Stack gap="xs">
+      {isNamed ? <Text size="xs" weight="medium">{shortBranch(branch)}</Text> : null}
+      <Text size="xs" muted>{fileCount === 0 ? 'No changes to release' : summary}</Text>
+      {files.length > 0 ? (
+        <List label={`Changed files on ${shortBranch(branch)}`}>
+          {files.map((file) => (
+            <ListItem key={file.path} title={file.path} description={describeFile(file)} onPress={() => showFile(branch, file.path)} />
+          ))}
+        </List>
+      ) : null}
+      {fileCount > files.length ? <Text size="xs" muted>{`${fileCount - files.length} more files are not shown.`}</Text> : null}
+    </Stack>
+  )
+}
+
+function RepoDetails({ repo, hasBranch }: { repo: RepoView; hasBranch: boolean }) {
+  const value = read(changes)
+  const file = read(openFile)
+  const error = read(repoFailure)
+  const openMrs = repo.branches.flatMap((branch) => branch.mrs).filter((mr) => mr.state === 'open')
+  const newMrs = repo.branches.flatMap(({ name, createMrUrl }) => (createMrUrl ? [{ name, url: createMrUrl }] : []))
+  const isWaiting = hasBranch && !error && (file ? read(diff) === null : value === null)
+  return (
+    <Box paddingY="sm">
+      <Stack gap="sm">
+        <Row gap="sm">
+          {openMrs.map(({ iid, url }) => (
+            <Button key={`repo-mr-${iid}`} size="sm" variant="outline" onPress={() => shell.openExternal(url)}>{`Open !${iid}`}</Button>
+          ))}
+          {newMrs.map(({ name, url }) => (
+            <Button key={`repo-new-mr-${name}`} size="sm" variant="outline" onPress={() => shell.openExternal(url)}>
+              {newMrs.length > 1 && name ? `Create MR for ${shortBranch(name)}` : 'Create MR'}
+            </Button>
+          ))}
+        </Row>
+        {error ? <Text size="xs" tone="danger">{error}</Text> : null}
+        {isWaiting ? <Spinner label="Reading changes" /> : null}
+        {hasBranch ? null : <Text size="xs" muted>No local branch, so there are no changes to show.</Text>}
+        {file ? <Diff path={file.path} /> : value?.map((item) => <Changes key={item.branch} value={item} isNamed={value.length > 1} />)}
+      </Stack>
+    </Box>
+  )
+}
+
 function Repo({ repo, now }: { repo: RepoView; now: number }) {
   const checkout = describeCheckout(repo)
   const isElsewhere = repo.checkout === 'other-branch' && repo.stage !== 'merged'
   const hasSeveral = repo.branches.length > 1
+  const isOpen = read(openRepo) === repo.name
+  const hasBranch = repo.branches.some((branch) => branch.name !== null)
   return (
     <Stack gap="none">
       <Row justify="between">
-        <Text weight="medium" muted={repo.ignored}>{repo.name}{repo.ignored ? ' (ignored)' : ''}</Text>
+        <Button size="sm" variant="ghost" icon={isOpen ? 'collapse' : 'expand'} onPress={() => toggleRepo(repo.name, hasBranch)}>
+          {repo.name}{repo.ignored ? ' (ignored)' : ''}
+        </Button>
         <Text size="xs" tone={repo.stalled ? 'warning' : undefined} muted={!repo.stalled}>
           {repo.lastCommitAt === null ? '' : <RelativeTime at={repo.lastCommitAt} format="short" />}
           {repo.lastCommitUncertain ? ' ?' : ''}{repo.stalled ? ' stalled' : ''}
@@ -254,6 +368,7 @@ function Repo({ repo, now }: { repo: RepoView; now: number }) {
           {hasSeveral && branch.name ? `${shortBranch(branch.name)}: ` : ''}{describeBranch(branch, now, repo.stage === null)}
         </Text>
       ))}
+      {isOpen ? <RepoDetails repo={repo} hasBranch={hasBranch} /> : null}
     </Stack>
   )
 }

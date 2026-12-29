@@ -1,6 +1,6 @@
 import { settings } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
-import { EMPTY_RECORD, NOW, SAMPLE } from './fixture'
+import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES } from './fixture'
 import * as panel from './panel'
 import type { TicketRecord, TicketView } from './protocol'
 
@@ -9,10 +9,11 @@ const LIST = [{ key: 'APP-179', repoCount: 10, lastCommitAt: NOW, latestRepo: 'w
 
 const tick = () => new Promise((done) => setTimeout(done, 20))
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; changesError?: string; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
+  const changesAsked: string[] = []
   const context = options.branch ? { workspaceId: 'w', branch: options.branch, displayName: 'w', terminals: [] } : null
   const host = mockHost({
     settings: { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main', ...options.settings },
@@ -21,10 +22,16 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
       'tickets.list': () => ({ tickets: LIST, problems: [] }),
       'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
       'ticket.fetch': ({ key }) => { fetched.push(key); return { problems: options.fetchProblems ?? [] } },
+      'repo.changes': ({ repo }) => {
+        changesAsked.push(repo)
+        if (options.changesError) throw new Error(options.changesError)
+        return { branches: [SAMPLE_CHANGES] }
+      },
+      'repo.diff': ({ path }) => ({ diff: `@@ diff of ${path}`, isCut: path.endsWith('service.go') }),
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
     }
   })
-  return { host, asked, saved, fetched, view: mount(panel, { host }) }
+  return { host, asked, saved, fetched, changesAsked, view: mount(panel, { host }) }
 }
 
 test('lists tickets when the workspace has none, and opens one', async () => {
@@ -58,8 +65,8 @@ test('follows the workspace to another ticket but not on every workspace event',
 test('opens the MR page of an item that needs the person', async () => {
   const s = start({ branch: 'feature/APP-179-x' })
   const view = await s.view
-  await view.press({ text: 'Open GitLab' })
-  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/g/billing/-/merge_requests' }])
+  await view.press({ text: 'Create MR' })
+  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/new-mr' }])
   await view.unmount()
 })
 test('adds a note', async () => {
@@ -207,5 +214,52 @@ test('reads the open ticket again when a setting changes, and stays on it', asyn
   await settings.set('releaseBranch', 'develop')
   await view.settled()
   assert.deepEqual(s.asked, ['APP-179', 'OPS-33', 'OPS-33'])
+  await view.unmount()
+})
+test('opens a repo to show its changed files, and closes it', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  assert.deepEqual(s.changesAsked, [])
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.deepEqual(s.changesAsked, ['web-app'])
+  assert.ok(view.find({ text: '3 files · +208 −14' }))
+  assert.ok(view.find({ label: 'internal/trip/cost.go' }))
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.equal(view.find({ label: 'internal/trip/cost.go' }), null)
+  await view.unmount()
+})
+test('shows a file diff and goes back to the files', async () => {
+  const view = await start({ branch: 'feature/APP-179-x' }).view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ label: 'internal/trip/service.go' })
+  assert.equal(view.find({ type: 'CodeView' })?.props.code, '@@ diff of internal/trip/service.go')
+  assert.ok(view.find({ text: /too long/ }))
+  await view.press({ text: 'All files' })
+  assert.equal(view.find({ type: 'CodeView' }), null)
+  assert.ok(view.find({ label: 'internal/trip/cost.go' }))
+  await view.unmount()
+})
+test('opens the MR of an open repo', async () => {
+  const s = start({ branch: 'feature/APP-179-x', ticket: () => ({ ...SAMPLE, waiting: [] }) })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ text: 'Open !12' })
+  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: 'https://gitlab.example.com/g/x/-/merge_requests/12' }])
+  await view.unmount()
+})
+test('says why the changes could not be read, next to the repo', async () => {
+  const view = await start({ branch: 'feature/APP-179-x', changesError: 'no origin/main' }).view
+  await view.press({ text: 'web-app', type: 'Button' })
+  assert.ok(view.find({ text: 'no origin/main' }))
+  assert.equal(view.find({ label: 'Something went wrong' }), null)
+  await view.unmount()
+})
+test('reads the changes of the open repo again on Refresh', async () => {
+  const s = start({ branch: 'feature/APP-179-x' })
+  const view = await s.view
+  await view.press({ text: 'web-app', type: 'Button' })
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(s.changesAsked, ['web-app', 'web-app'])
   await view.unmount()
 })

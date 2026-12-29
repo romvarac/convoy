@@ -1,5 +1,5 @@
 // One-line descriptions of a repo for the panel.
-import type { BranchView, MrView, RepoView } from './protocol'
+import type { BranchView, ChangedFile, MrView, RepoView } from './protocol'
 
 const CI_WORDS: Record<string, string> = {
   success: 'CI passed', none: 'no CI', unknown: 'CI ?', canceled: 'CI cancelled'
@@ -52,4 +52,12 @@ export function describeCheckout(repo: RepoView): string | null {
     case 'not-cloned':
       return 'not cloned'
   }
+}
+
+export const describeLines = (added: number, removed: number) =>
+  [added > 0 && `+${added}`, removed > 0 && `−${removed}`].filter(Boolean).join(' ')
+
+export function describeFile({ kind, added, removed }: ChangedFile): string {
+  const lines = added === null || removed === null ? 'binary' : describeLines(added, removed)
+  return [kind === 'changed' ? '' : kind, lines].filter(Boolean).join(' · ')
 }

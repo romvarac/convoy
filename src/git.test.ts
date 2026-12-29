@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { ticketKeys } from './keys'
-import { fetchOrigin, findRepos, readBranchKeys, readRepo } from './git'
+import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo } from './git'
 
 const ME = 'me@example.com'
 const OPTIONS = { keys: ticketKeys(['APP']), releaseBranch: 'master' }
@@ -209,4 +209,72 @@ test('fetches in a repo with everyday settings of its own', async () => {
     ['submodule.x.active', 'true']]) git(path, ['config', name, value])
   await fetchOrigin(path)
   assert.equal(git(path, ['rev-parse', `origin/${BRANCH}`]), newest)
+})
+
+/** The clone with one file changed, one deleted, one added and one binary on the ticket branch. */
+function changed() {
+  const { root, path } = clone()
+  git(path, ['checkout', '-q', 'master'])
+  writeFileSync(join(path, 'keep.txt'), 'one\ntwo\n')
+  writeFileSync(join(path, 'old.txt'), 'gone\n')
+  git(path, ['add', '.'])
+  commit(path, 'files')
+  git(path, ['update-ref', 'refs/remotes/origin/master', 'master'])
+  git(path, ['checkout', '-q', '-B', BRANCH])
+  writeFileSync(join(path, 'keep.txt'), 'one\n2\nthree\n')
+  git(path, ['rm', '-q', 'old.txt'])
+  mkdirSync(join(path, 'a b'))
+  writeFileSync(join(path, 'a b', 'nëw*.txt'), 'hi\n')
+  writeFileSync(join(path, 'bin'), Buffer.from([0, 1, 2]))
+  git(path, ['add', '.'])
+  commit(path, 'work')
+  // Later work by others on the release branch is not a change of this branch.
+  git(path, ['update-ref', 'refs/remotes/origin/master', git(path, ['commit-tree', 'master^{tree}', '-p', 'master', '-m', 'other'])])
+  return { root, path }
+}
+test('lists the files a branch changes', async () => {
+  const { path } = changed()
+  assert.deepEqual(await readChanges(path, BRANCH, 'master'), { branch: BRANCH, fileCount: 4, added: 3, removed: 2, files: [
+    { path: 'a b/nëw*.txt', kind: 'new', added: 1, removed: 0 },
+    { path: 'bin', kind: 'new', added: null, removed: null },
+    { path: 'keep.txt', kind: 'changed', added: 2, removed: 1 },
+    { path: 'old.txt', kind: 'deleted', added: 0, removed: 1 }
+  ] })
+})
+test('shows the diff of one file, from its first change', async () => {
+  const { path } = changed()
+  assert.deepEqual(await readDiff(path, BRANCH, 'keep.txt', 'master'), { diff: '@@ -1,2 +1,3 @@\n one\n-two\n+2\n+three\n', isCut: false })
+  assert.match((await readDiff(path, BRANCH, 'a b/nëw*.txt', 'master')).diff, /\+hi/)
+  assert.match((await readDiff(path, BRANCH, 'bin', 'master')).diff, /^Binary files/)
+})
+test('cuts a long diff at a line, within what Orca draws', async () => {
+  const { path } = changed()
+  writeFileSync(join(path, 'keep.txt'), 'dòng này dài\n'.repeat(5000))
+  git(path, ['commit', '-qam', 'long'])
+  const { diff, isCut } = await readDiff(path, BRANCH, 'keep.txt', 'master')
+  assert.equal(isCut, true)
+  assert.ok(diff.endsWith('+dòng này dài\n'))
+  const size = Buffer.byteLength(diff)
+  assert.ok(size > 14_000 && size <= 16_000, String(size))
+})
+test('says when the file is not changed on the branch', async () => {
+  const { path } = changed()
+  await assert.rejects(readDiff(path, BRANCH, '../../etc/hosts', 'master'))
+  await assert.rejects(readDiff(path, BRANCH, 'nope', 'master'), /no changes/)
+})
+test('says what is missing when the release branch or the branch is unknown', async () => {
+  const { path } = changed()
+  await assert.rejects(readChanges(path, BRANCH, 'main'), /origin\/main/)
+  await assert.rejects(readChanges(path, '--output=x', 'master'), /no branch/)
+})
+test('does not run diff programs a repo names in its settings', async () => {
+  const { root, path } = changed()
+  const { ran, script } = trap(root)
+  git(path, ['config', 'diff.external', script])
+  git(path, ['config', 'diff.x.textconv', script])
+  git(path, ['config', 'diff.x.command', script])
+  writeFileSync(join(path, '.git', 'info', 'attributes'), '* diff=x\n')
+  await readChanges(path, BRANCH, 'master')
+  await readDiff(path, BRANCH, 'keep.txt', 'master')
+  assert.equal(existsSync(ran), false)
 })

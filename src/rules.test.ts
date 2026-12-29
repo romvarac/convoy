@@ -24,7 +24,7 @@ function mr(name: string, over: Partial<Mr> = {}): Mr {
 }
 function build(over: Partial<TicketInput>) {
   return buildTicket({
-    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {},
+    key: 'APP-179', keys: ticketKeys(['APP', 'OPS']), host: 'gitlab.example.com', url: null, releaseBranch: 'master', now: NOW, repos: [], mrs: [], searchFailure: null, projectFailures: {},
     record: { mergeOrder: [], ignoreRepos: [], notes: [], decisions: [] }, problems: [], ...over
   })
 }
@@ -242,4 +242,28 @@ test('a squashed branch or one without unreleased commits stays merged', () => {
 test('a merged repo with a draft for its new work stays as it was', () => {
   const t = build({ repos: [repo('a')], mrs: [mergedYesterday, mr('a', { iid: 2, draft: true, sha: 'a-sha' })] })
   assert.equal(t.stage, 'merged')
+})
+
+const NEW_MR = 'https://gitlab.example.com/g/a/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature%2FAPP-179-x&merge_request%5Btarget_branch%5D=master'
+test('a pushed branch without an MR links to creating one', () => {
+  const t = build({ repos: [repo('a')] })
+  assert.equal(t.repos[0].branches[0].createMrUrl, NEW_MR)
+  assert.deepEqual(t.needs.map((n) => [n.text, n.linkText, n.url]), [['no MR', 'Create MR', NEW_MR]])
+})
+test('does not offer an MR for a branch GitLab does not have', () => {
+  const r = repo('a')
+  r.branches[0].originSha = null
+  const t = build({ repos: [r] })
+  assert.equal(t.repos[0].branches[0].createMrUrl, null)
+  assert.deepEqual(t.needs.map((n) => n.linkText), ['Open GitLab', 'Open GitLab'])
+})
+test('does not offer an MR when one is open, all is merged, or GitLab was not read', () => {
+  const urls = (over: Partial<TicketInput>) => build({ repos: [repo('a')], ...over }).repos[0].branches[0].createMrUrl
+  assert.equal(urls({ mrs: [mr('a')] }), null)
+  assert.equal(urls({ mrs: [mr('a', { state: 'merged', mergedAt: NOW, review: null })] }), null)
+  assert.equal(urls({ projectFailures: { 'g/a': 'timed out' } }), null)
+})
+test('new work after a merge links to creating its MR', () => {
+  const t = build({ repos: [repo('a')], mrs: [mergedYesterday] })
+  assert.deepEqual(t.needs.map((n) => [n.text, n.linkText]), [['new work without an MR', 'Create MR']])
 })

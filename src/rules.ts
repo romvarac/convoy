@@ -50,6 +50,7 @@ export type TicketInput = {
   /** GitLab's host name. */
   host: string
   url: string | null
+  releaseBranch: string
   now: number
   repos: GitRepo[]
   mrs: Mr[]
@@ -137,13 +138,23 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
   const stage = unmergedWork.length > 0 ? 'code' : mrStage
   const isMerged = stage === 'merged'
 
+  const newMrUrl = (branch: GitBranch) => {
+    const hasOpenMr = mrs.some((mr) => mr.state === 'open' && mr.sourceBranch === branch.name)
+    if (stage === null || isMerged || hasOpenMr || branch.originSha === null || branch.unreleasedAt === null) return null
+    const query = new URLSearchParams({
+      'merge_request[source_branch]': branch.name,
+      'merge_request[target_branch]': input.releaseBranch
+    })
+    return `https://${input.host}/${project}/-/merge_requests/new?${query}`
+  }
   const branches: BranchView[] = local.map((branch) => ({
     name: branch.name,
     sync: isMerged ? null : branchSync(branch, mrs),
-    mrs: mrs.filter((mr) => mr.sourceBranch === branch.name).map(viewMr)
+    mrs: mrs.filter((mr) => mr.sourceBranch === branch.name).map(viewMr),
+    createMrUrl: newMrUrl(branch)
   }))
   const elsewhere = mrs.filter((mr) => !local.some((branch) => branch.name === mr.sourceBranch))
-  if (elsewhere.length > 0) branches.push({ name: null, sync: null, mrs: elsewhere.map(viewMr) })
+  if (elsewhere.length > 0) branches.push({ name: null, sync: null, mrs: elsewhere.map(viewMr), createMrUrl: null })
 
   const dates = [...local.map((branch) => branch.lastCommitAt), ...elsewhere.flatMap((mr) => mr.committedAt ?? [])]
   const lastCommitAt = dates.length > 0 ? Math.max(...dates) : null
@@ -166,6 +177,8 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
     linkText: mr ? `Open !${mr.iid}` : 'Open GitLab'
   })
   const need = (urgency: number, text: string, mr?: Mr) => needs.push({ repo: name, text, urgency, ...linkTo(mr) })
+  const needMr = (text: string, url: string | null | undefined) =>
+    needs.push({ repo: name, text, urgency: URGENCY.noMr, ...(url ? { url, linkText: 'Create MR' } : linkTo()) })
   if (!isMerged) {
     for (const mr of decidingMrs(mrs)) {
       if (CI_NEEDS_PERSON[mr.ci]) need(URGENCY.ci, CI_NEEDS_PERSON[mr.ci], mr)
@@ -178,7 +191,8 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
       if (isCiPending) waiting.push({ repo: name, text: `CI ${mr.ci.replaceAll('_', ' ')}`, since: null, ...linkTo(mr) })
     }
     for (const branch of unmergedWork) {
-      need(URGENCY.noMr, `new work without an MR${local.length > 1 ? ` on ${shortBranch(branch.name)}` : ''}`)
+      const on = local.length > 1 ? ` on ${shortBranch(branch.name)}` : ''
+      needMr(`new work without an MR${on}`, newMrUrl(branch))
     }
     for (const branch of branches) {
       const item = branch.sync && syncNeed(branch.sync)
@@ -187,7 +201,7 @@ function buildRepo(project: string, git: GitRepo | undefined, mrs: Mr[], input: 
       need(item.urgency, item.text + on)
     }
     if (git?.dirty && view.checkout === 'ok') need(URGENCY.dirty, 'uncommitted files')
-    if (mrs.length === 0 && !lookupFailed) need(URGENCY.noMr, 'no MR')
+    if (mrs.length === 0 && !lookupFailed) needMr('no MR', branches.find((branch) => branch.createMrUrl)?.createMrUrl)
     const drafts = mrs.filter((mr) => mr.state === 'open' && mr.draft)
     if (stage === 'code') for (const mr of drafts) need(URGENCY.draft, `!${mr.iid} is a draft`, mr)
   }

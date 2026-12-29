@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { basename } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { fetchOrigin, findRepos, readBranchKeys, readRepo } from './git'
+import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo } from './git'
 import { readMrs, type Get } from './gitlab'
 import type { Config } from './config'
 import type { TicketKeys } from './keys'
@@ -75,7 +75,7 @@ export async function getTicket({ loadConfig, records, getFrom, now }: Deps, tex
     repo.branches.map((branch) => ({ project: repo.project, branch: branch.name }))
   )
   const result = await readMrs(key, localBranches, { get: getFrom(host), keys, host, releaseBranch })
-  return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, now: now(), repos, ...result, record, problems: problem ? [...problems, problem] : problems })
+  return buildTicket({ key, keys, host, url: ticketUrl && ticketUrl + key, releaseBranch, now: now(), repos, ...result, record, problems: problem ? [...problems, problem] : problems })
 }
 
 /** At once: GitLab's SSH server may drop connections when many are opened together. */
@@ -101,10 +101,30 @@ async function fetchTicket({ loadConfig, records }: Deps, text: string): Promise
   return { problems: problems.sort() }
 }
 
+/** Finds a repo by the name the panel shows, and the ticket's branches in it. */
+async function findBranches(config: Config, text: string, repo: string) {
+  const key = requireKey(config.keys, text)
+  const path = (await findRepos(config.root)).find((candidate) => basename(candidate) === repo)
+  if (!path) throw new Error(`no repo ${repo} in the repos folder`)
+  const { branches } = await readRepo(path, key, config)
+  return { key, path, names: branches.map((branch) => branch.name) }
+}
+
 export function register(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('tickets.list', () => listTickets(deps))
   orca.panels.handle('ticket.get', ({ key }) => getTicket(deps, key))
   orca.panels.handle('ticket.fetch', ({ key }) => fetchTicket(deps, key))
+  orca.panels.handle('repo.changes', async ({ key, repo }) => {
+    const config = await deps.loadConfig()
+    const { path, names } = await findBranches(config, key, repo)
+    return { branches: await Promise.all(names.map((name) => readChanges(path, name, config.releaseBranch))) }
+  })
+  orca.panels.handle('repo.diff', async ({ key, repo, branch, path: file }) => {
+    const config = await deps.loadConfig()
+    const { key: ticket, path, names } = await findBranches(config, key, repo)
+    if (!names.includes(branch)) throw new Error(`${branch} is not a branch of ${ticket}`)
+    return readDiff(path, branch, file, config.releaseBranch)
+  })
   orca.panels.handle('record.save', async ({ key, record }) => {
     const { keys } = await deps.loadConfig()
     await saveRecord(deps.records, requireKey(keys, key), record)

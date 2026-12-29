@@ -28,6 +28,8 @@ export type BranchView = {
   name: string | null
   sync: Sync | null
   mrs: MrView[]
+  /** GitLab's page for a new merge request, when the branch is pushed and has none open. */
+  createMrUrl: string | null
 }
 
 export type RepoView = {
@@ -42,6 +44,19 @@ export type RepoView = {
   lastCommitUncertain: boolean
   stalled: boolean
   branches: BranchView[]
+}
+
+/** `added` and `removed` count lines, and are null for a binary file. */
+export type ChangedFile = { path: string; kind: 'new' | 'deleted' | 'changed'; added: number | null; removed: number | null }
+
+/** Commits on the local branch since it left the release branch. */
+export type BranchChanges = {
+  branch: string
+  /** The first files only, when there are more than `fileCount`. */
+  files: ChangedFile[]
+  fileCount: number
+  added: number
+  removed: number
 }
 
 export type NeedView = { repo: string; text: string; url: string; linkText: string }
@@ -89,6 +104,9 @@ declare module 'orca' {
     'tickets.list': { output: { tickets: TicketListItem[]; problems: string[] } }
     /** Updates `origin/*` in the ticket's repos: never a branch or a file. */
     'ticket.fetch': { input: { key: string }; output: { problems: string[] } }
+    'repo.changes': { input: { key: string; repo: string }; output: { branches: BranchChanges[] } }
+    /** `isCut`: the diff was too long to show whole. */
+    'repo.diff': { input: { key: string; repo: string; branch: string; path: string }; output: { diff: string; isCut: boolean } }
     'ticket.get': { input: { key: string }; output: TicketView }
     'record.save': { input: { key: string; record: TicketRecord }; output: { saved: true } }
   }

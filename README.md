@@ -15,10 +15,10 @@ updates only what git knows of GitLab (`origin/*`).
 
 ## Add it to Orca
 
-Current version: [v0.1.5](https://github.com/romvarac/convoy/releases/tag/v0.1.5)
+Current version: [v0.1.6](https://github.com/romvarac/convoy/releases/tag/v0.1.6)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.5
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.1.6
 ```
 
 Convoy runs its own code as your user, and reads your Orca projects, workspaces and terminals. So Orca
@@ -43,6 +43,8 @@ Then fill in Settings → Plugins → Convoy:
   does not; press **Fetch**.
 - **Open comments** on an MR need you. An MR with a reviewer who has not approved it waits on others.
 - **New work after a merge** puts a merged repo back at Code until it has an MR.
+- **Changes** in an open repo are the commits on your local branch since it left the release branch.
+  Uncommitted work is not included. A renamed file shows as deleted and new.
 - **Stalled** means no commit for more than 3 days.
 - **`?`** means GitLab could not be read or has not decided yet. It is never shown as "no MR".
 

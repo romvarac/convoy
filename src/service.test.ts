@@ -69,3 +69,12 @@ test('fetches only the repos of the ticket that are not ignored, and names those
   const { problems } = await worker.request('ticket.fetch', { key: 'APP-1' })
   assert.deepEqual(problems.map((problem) => problem.split(':')[0]), ['a'])
 })
+test('shows changes only for branches of the ticket, in a repo it knows', async () => {
+  const s = setup({ a: 'feature/APP-1', b: 'feature/APP-2' })
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/master', 'HEAD'], { cwd: join(s.config.root, 'a') })
+  const worker = await s.start()
+  assert.deepEqual(await worker.request('repo.changes', { key: 'APP-1', repo: 'a' }),
+    { branches: [{ branch: 'feature/APP-1', files: [], fileCount: 0, added: 0, removed: 0 }] })
+  await assert.rejects(() => worker.request('repo.changes', { key: 'APP-1', repo: '../x' }), /no repo/)
+  await assert.rejects(() => worker.request('repo.diff', { key: 'APP-1', repo: 'b', branch: 'feature/APP-2', path: 'x' }), /not a branch of APP-1/)
+})
