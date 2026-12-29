@@ -30,6 +30,18 @@ export async function findRepos(root: string): Promise<string[]> {
 
 type Ref = { name: string; sha: string; at: number }
 
+/**
+ * `git status` runs any filter program the settings name. Those in the person's global settings are
+ * theirs, but a repo folder copied from someone else brings its own.
+ */
+async function readStatus(path: string): Promise<string> {
+  const settings = await run('git', ['config', '--includes', '--show-scope', '--name-only', '--list'], path)
+  const filter = settings.split('\n').find((line) => /^(local|worktree)\s+filter\..*\.(clean|process)$/i.test(line))
+  if (filter) throw new Error(`not read, as its own git settings run a program (${filter.split(/\s+/)[1]})`)
+  // Looking inside submodules would apply their settings, which were not checked.
+  return run('git', ['status', '--porcelain', '--ignore-submodules=dirty'], path)
+}
+
 async function readRefs(path: string, prefix: string): Promise<Ref[]> {
   const out = await run('git', ['for-each-ref', '--format=%(refname) %(objectname) %(committerdate:unix)', prefix], path)
   return out.split('\n').filter(Boolean).map((line) => {
@@ -60,7 +72,7 @@ async function readLastOwn(path: string, shas: string[], released: Ref | undefin
   const email = await run('git', ['config', 'user.email'], path).then((out) => out.trim(), () => '')
   if (!email || shas.length === 0) return null
   const out = await run('git', [
-    'log', '-1', '--no-merges', '--first-parent', '--fixed-strings', `--author=<${email}>`, '--format=%ct %s',
+    'log', '-1', '--no-show-signature', '--no-merges', '--first-parent', '--fixed-strings', `--author=<${email}>`, '--format=%ct %s',
     ...shas, ...(released ? ['--not', released.sha] : [])
   ], path)
   const match = /^(\d+) (.*)/.exec(out)
@@ -82,7 +94,7 @@ export async function readRepo(
     readRefs(path, LOCAL),
     readRefs(path, ORIGIN),
     run('git', ['branch', '--show-current'], path),
-    run('git', ['status', '--porcelain'], path),
+    readStatus(path),
     run('git', ['remote', 'get-url', 'origin'], path)
   ])
   const mine = locals.filter((ref) => keys.isIn(ref.name, key))

@@ -15,10 +15,14 @@ export function run(tool: 'git' | 'glab', args: string[], cwd?: string): Promise
     // Keeps `git status` from writing the index, so reading a repo changes nothing in it.
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
+    // Otherwise a partial clone may fetch, through whatever command its settings name.
+    GIT_NO_LAZY_FETCH: '1',
     NO_COLOR: '1'
   }
+  // A repo's own settings can name programs for git to run; reading a repo must not start them.
+  const safeArgs = tool === 'git' ? ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args] : args
   return new Promise((resolve, reject) => {
-    execFile(tool, args, { cwd, env, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES }, (error, stdout, stderr) => {
+    execFile(tool, safeArgs, { cwd, env, timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout)
       reject(new Error(reasonOf(tool, error, stderr), { cause: error }))
     })

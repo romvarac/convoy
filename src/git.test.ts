@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -104,3 +104,46 @@ test('lists ticket keys with the newest commit for each', async () => {
   commit(path, 'later', '2026-12-29T00:00:00Z')
   assert.deepEqual(await readBranchKeys(path, OPTIONS.keys), [{ key: 'APP-179', lastCommitAt: Date.parse('2026-12-29T00:00:00Z') }])
 })
+
+/** A command that leaves a file behind, so a test can see whether git ran it. */
+function trap(root: string) {
+  const ran = join(root, 'ran')
+  const script = join(root, 'trap.sh')
+  writeFileSync(script, `#!/bin/sh\ntouch '${ran}'\ncat\n`, { mode: 0o755 })
+  return { ran, script }
+}
+test('does not run the file watcher a repo names in its settings', async () => {
+  const { root, path } = clone()
+  const { ran, script } = trap(root)
+  git(path, ['config', 'core.fsmonitor', script])
+  await readRepo(path, 'APP-179', OPTIONS)
+  assert.equal(existsSync(ran), false)
+})
+test('does not run the signature program a repo names in its settings', async () => {
+  const { root, path } = clone()
+  const { ran, script } = trap(root)
+  const signed = git(path, ['cat-file', 'commit', 'HEAD']).replace('\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n\n')
+  writeFileSync(join(root, 'signed'), signed + '\n')
+  git(path, ['reset', '-q', '--soft', git(path, ['hash-object', '-t', 'commit', '-w', join(root, 'signed')])])
+  git(path, ['config', 'log.showSignature', 'true'])
+  git(path, ['config', 'gpg.program', script])
+  await readRepo(path, 'APP-179', OPTIONS)
+  assert.equal(existsSync(ran), false)
+})
+for (const setting of ['filter.x.clean', 'filter.x.process']) {
+  test(`refuses a repo whose own settings have ${setting}, without running it`, async () => {
+    const { root, path } = clone()
+    const { ran, script } = trap(root)
+    writeFileSync(join(path, 'a.txt'), 'one')
+    git(path, ['add', 'a.txt'])
+    commit(path, 'add a file')
+    writeFileSync(join(path, '.git', 'info', 'attributes'), '* filter=x\n')
+    writeFileSync(join(path, 'a.txt'), 'two')
+    // Through an include, which a plain look at .git/config would miss.
+    writeFileSync(join(root, 'extra'), '')
+    git(path, ['config', '--file', join(root, 'extra'), setting, script])
+    git(path, ['config', 'include.path', join(root, 'extra')])
+    await assert.rejects(readRepo(path, 'APP-179', OPTIONS), /own git settings/)
+    assert.equal(existsSync(ran), false)
+  })
+}
