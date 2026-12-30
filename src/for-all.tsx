@@ -31,6 +31,11 @@ const BULK = {
   }
 } as const
 
+/** A repo can have several branches of the ticket, which are then told apart. */
+const isOnePerRepo = (targets: { repo: string }[]) => new Set(targets.map(({ repo }) => repo)).size === targets.length
+const labelOf = ({ repo, branch }: BulkTarget, targets: BulkTarget[]) => isOnePerRepo(targets) ? repo : `${repo} ${shortBranch(branch)}`
+const countTargets = (targets: { repo: string }[]) => isOnePerRepo(targets) ? countRepos(targets.length) : plural(targets.length, 'branch', 'branches')
+
 /** One after the other, so it is clear where it is, and a slow GitLab is not asked for everything at once. */
 async function runForAll(key: string, kind: BulkKind, targets: BulkTarget[]): Promise<void> {
   if (read(isActing)) return
@@ -38,13 +43,15 @@ async function runForAll(key: string, kind: BulkKind, targets: BulkTarget[]): Pr
   set(bulkPlan, null)
   set(bulkResults, null)
   const items: BulkResults['items'] = []
-  for (const [index, { repo, branch }] of targets.entries()) {
-    set(bulkProgress, `${BULK[kind].doing} ${index + 1} of ${targets.length}: ${repo}`)
+  for (const [index, target] of targets.entries()) {
+    const { repo, branch } = target
+    const label = labelOf(target, targets)
+    set(bulkProgress, `${BULK[kind].doing} ${index + 1} of ${targets.length}: ${label}`)
     try {
       const answer: MergeAnswer | { done: true } = await plugin.request(BULK[kind].request, { key, repo, branch }, changeOptions)
-      items.push('message' in answer ? { repo, text: answer.message, isDone: !answer.hasConflict } : { repo, text: `On ${shortBranch(branch)}`, isDone: true })
+      items.push('message' in answer ? { repo, label, text: answer.message, isDone: !answer.hasConflict } : { repo, label, text: `On ${shortBranch(branch)}`, isDone: true })
     } catch (error) {
-      items.push({ repo, text: (error as Error).message, isDone: false })
+      items.push({ repo, label, text: (error as Error).message, isDone: false })
     }
   }
   set(bulkProgress, null)
@@ -132,16 +139,16 @@ export function ForAll({ ticketKey }: { ticketKey: string }) {
     const { kind, targets, leftOut } = plan
     const words = BULK[kind]
     return (
-      <Callout tone="warning" title={words.question(countRepos(targets.length))}>
+      <Callout tone="warning" title={words.question(countTargets(targets))}>
         <Stack gap="sm">
           <Text size="xs" muted>{words.hint}</Text>
           <Stack gap="none">
-            {targets.map(({ repo, detail }) => <Text key={repo} size="xs">{detail ? `${repo}: ${detail}` : repo}</Text>)}
+            {targets.map((target, index) => <Text key={index} size="xs">{labelOf(target, targets) + (target.detail ? `: ${target.detail}` : '')}</Text>)}
           </Stack>
           {leftOut.length > 0 ? <Text size="xs" muted>{`Left out, as ${words.leftOutReason}: ${leftOut.join(', ')}`}</Text> : null}
           <Row gap="sm">
             <Button size="sm" variant="solid" tone="accent" disabled={read(isActing)} onPress={() => runForAll(ticketKey, kind, targets)}>
-              {`${words.button} ${countRepos(targets.length)}`}
+              {`${words.button} ${countTargets(targets)}`}
             </Button>
             <Button size="sm" variant="ghost" onPress={() => set(bulkPlan, null)}>Cancel</Button>
           </Row>
@@ -153,9 +160,9 @@ export function ForAll({ ticketKey }: { ticketKey: string }) {
   const done = results.items.filter(({ isDone }) => isDone).length
   const isAll = done === results.items.length
   return (
-    <Callout tone={isAll ? 'success' : 'warning'} title={`${done} of ${countRepos(results.items.length)} ${BULK[results.kind].done}`}>
+    <Callout tone={isAll ? 'success' : 'warning'} title={`${done} of ${countTargets(results.items)} ${BULK[results.kind].done}`}>
       <Stack gap="xs">
-        {results.items.map(({ repo, text, isDone }) => <Text key={repo} size="xs" tone={isDone ? undefined : 'danger'}>{`${repo}: ${text}`}</Text>)}
+        {results.items.map(({ label, text, isDone }, index) => <Text key={index} size="xs" tone={isDone ? undefined : 'danger'}>{`${label}: ${text}`}</Text>)}
         <Row><Button size="sm" variant="ghost" onPress={() => set(bulkResults, null)}>Close</Button></Row>
       </Stack>
     </Callout>

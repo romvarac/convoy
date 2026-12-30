@@ -1,16 +1,16 @@
 import {
   Box, Button, Callout, Checkbox, Collapsible, EmptyState, Grid, Heading, IconButton, List, ListItem, Progress,
-  read, RelativeTime, Row, set, shell, Spinner, Stack, Text, Textarea, type Tone
+  read, RelativeTime, Row, set, shell, Spinner, Stack, Text, Textarea, type OrcaNode, type Tone
 } from 'orca'
 import type { SettingProblem } from './config'
 import { isCiRunning, stageTone } from './describe'
 import { ActionList, ForAll } from './for-all'
 import { Chip, Panelled, Problems, SectionTitle, STAGE_NAMES } from './parts'
-import { LISTED_WEEKS, type NeedView, type TicketView, type WaitView } from './protocol'
+import { LISTED_WEEKS, type NeedView, type RepoView, type TicketView, type WaitView } from './protocol'
 import { hasLocalBranch, Repo } from './repo'
 import {
   failure, fetchProblems, finishTags, hideNeed, isActing, isFetching, isLoading, isRepoListOpen, list, load, loadTags, missing,
-  needShown, open, openRepo, orderDraft, restart, saveOrder, saveRecord, selected, showNeed, showsActions, tags, ticket
+  missedFailures, needShown, open, openRepo, orderDraft, restart, saveOrder, saveRecord, selected, showNeed, showsActions, tags, ticket
 } from './state'
 
 export { setup } from './state'
@@ -112,10 +112,8 @@ function Wait({ wait }: { wait: WaitView }) {
   )
 }
 
-function Need({ need, view }: { need: NeedView; view: TicketView }) {
+function Need({ need, index, repo, isShown, children }: { need: NeedView; index: number; repo: RepoView | undefined; isShown: boolean; children?: OrcaNode }) {
   const { url, linkText } = need
-  const repo = view.repos.find(({ name }) => name === need.repo)
-  const isShown = isSame(read(needShown), need)
   return (
     <Stack gap="sm">
       <Row justify="between">
@@ -126,27 +124,60 @@ function Need({ need, view }: { need: NeedView; view: TicketView }) {
         <Row gap="sm">
           {url === null ? null : <Button variant="outline" size="sm" onPress={() => shell.openExternal(url)}>{linkText}</Button>}
           {repo ? (
-            <Button variant="outline" size="sm" onPress={() => (isShown ? hideNeed() : showNeed(need, hasLocalBranch(repo)))}>{isShown ? 'Hide repo' : 'Show repo'}</Button>
+            <Button variant="outline" size="sm" onPress={() => (isShown ? hideNeed() : showNeed(need, index, hasLocalBranch(repo)))}>{isShown ? 'Hide repo' : 'Show repo'}</Button>
           ) : null}
         </Row>
       </Row>
-      {repo && isShown ? <Repo repo={repo} now={view.readAt} ticketKey={view.key} /> : null}
+      {children}
     </Stack>
   )
 }
 
-const isSame = (shown: { repo: string; text: string } | null, need: NeedView) => shown?.repo === need.repo && shown.text === need.text
+/** The repo that was opened from "Needs you". */
+const shownAbove = (view: TicketView) => view.repos.find(({ name }) => name === read(needShown)?.repo)
+
+function Needs({ view }: { view: TicketView }) {
+  const { needs } = view
+  const shown = read(needShown)
+  const above = shownAbove(view)
+  if (needs.length === 0 && !above) return null
+  const card = above ? <Repo key="shown" repo={above} now={view.readAt} ticketKey={view.key} /> : null
+  // Once done, the item is gone or has other words. Its repo stays here, as it shows how the action went.
+  const same = shown && (needs.find(({ repo, text, url }) => repo === shown.repo && text === shown.text && url === shown.url) ?? needs.find(({ repo }) => repo === shown.repo))
+  const items = needs.map((need, index) => (
+    <Need key={index} need={need} index={index} repo={view.repos.find(({ name }) => name === need.repo)} isShown={need === same}>{need === same ? card : null}</Need>
+  ))
+  return (
+    <Stack gap="sm">
+      {needs.length > 0 ? <SectionTitle text="Needs you" count={needs.length} tone={needs.some((need) => need.isBroken) ? 'danger' : 'warning'} /> : null}
+      {shown && card && !same ? [...items.slice(0, shown.index), card, ...items.slice(shown.index)] : items}
+    </Stack>
+  )
+}
 
 /** Folded, it still has the open repo, as that shows how an action went. */
 function RepoList({ view }: { view: TicketView }) {
-  const above = view.needs.find((need) => isSame(read(needShown), need))?.repo
-  const repos = read(isRepoListOpen) ? view.repos : view.repos.filter(({ name }) => name === read(openRepo) && name !== above)
+  const above = shownAbove(view)
+  const repos = read(isRepoListOpen) ? view.repos : view.repos.filter((repo) => repo.name === read(openRepo) && repo !== above)
   return (
     <>
-      {repos.map((repo) => repo.name === above
-        ? <Text key={repo.name} size="xs" muted>{`${repo.name} is shown above`}</Text>
-        : <Repo key={repo.name} repo={repo} now={view.readAt} ticketKey={view.key} />)}
+      {repos.map((repo, index) => repo === above
+        ? <Text key={index} size="xs" muted>{`${repo.name} is shown above`}</Text>
+        : <Repo key={index} repo={repo} now={view.readAt} ticketKey={view.key} />)}
     </>
+  )
+}
+
+function MissedFailures() {
+  const items = read(missedFailures)
+  if (items.length === 0) return null
+  return (
+    <Callout tone="danger" title="This did not work">
+      <Stack gap="xs">
+        {items.map((text, index) => <Text key={index} size="xs">{text}</Text>)}
+        <Row><Button size="sm" variant="ghost" onPress={() => set(missedFailures, [])}>Close</Button></Row>
+      </Stack>
+    </Callout>
   )
 }
 
@@ -157,7 +188,7 @@ function MergeOrder({ view }: { view: TicketView }) {
     <Stack gap="xs">
       <Heading level={3}>Merge order</Heading>
       {view.record.mergeOrder.map((name, index) => (
-        <Row key={name} justify="between">
+        <Row key={index} justify="between">
           <Text muted={isMerged(name)}>{`${index + 1}. ${name}`}</Text>
           {isMerged(name) ? <Text size="xs" tone="success">merged</Text> : null}
         </Row>
@@ -174,8 +205,8 @@ function EditRecord({ view }: { view: TicketView }) {
         <Textarea label="Merge order" placeholder="One repo per line, first to merge at the top" rows={5}
           value={read(orderDraft) ?? mergeOrder.join('\n')} onChange={(value) => set(orderDraft, value)} />
         <Button size="sm" variant="outline" disabled={read(orderDraft) === null} onPress={saveOrder}>Save order</Button>
-        {view.repos.map((repo) => (
-          <Checkbox key={repo.name} label={`Ignore ${repo.name}`} checked={repo.ignored}
+        {view.repos.map((repo, index) => (
+          <Checkbox key={index} label={`Ignore ${repo.name}`} checked={repo.ignored}
             onChange={(checked) => saveRecord({
               ignoreRepos: checked ? [...ignoreRepos, repo.name] : ignoreRepos.filter((name) => name !== repo.name)
             })} />
@@ -209,16 +240,11 @@ function Ticket({ view }: { view: TicketView }) {
       </Panelled>
       <Problems items={view.problems} />
       <Problems items={read(fetchProblems)} title="Some repos were not fetched" />
-      {view.needs.length > 0 ? (
-        <Stack gap="sm">
-          <SectionTitle text="Needs you" count={view.needs.length} tone={view.needs.some((need) => need.isBroken) ? 'danger' : 'warning'} />
-          {view.needs.map((need) => <Need key={`${need.repo} ${need.text}`} need={need} view={view} />)}
-        </Stack>
-      ) : null}
+      <Needs view={view} />
       {view.waiting.length > 0 ? (
         <Stack gap="sm">
           <SectionTitle text="Waiting on others" count={view.waiting.length} tone="neutral" />
-          {view.waiting.map((wait) => <Wait key={`${wait.url} ${wait.text}`} wait={wait} />)}
+          {view.waiting.map((wait, index) => <Wait key={index} wait={wait} />)}
         </Stack>
       ) : null}
       {lastWork ? (
@@ -268,6 +294,7 @@ export default function Panel() {
       </Row>
       {problems.length > 0 ? <Setup problems={problems} /> : null}
       {error ? <Callout tone="danger" title="Something went wrong">{error}</Callout> : null}
+      <MissedFailures />
       {isBusy && isEmpty ? <Box padding="md"><Spinner label={key === null ? 'Reading branches' : `Reading ${key}`} /></Box> : null}
       {key === null && problems.length === 0 ? <Tags /> : null}
       {key === null ? <TicketList /> : view ? <Ticket view={view} /> : null}

@@ -157,7 +157,7 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
         </Box>
         <ConfirmDev repo={repo} ticketKey={ticketKey} />
         {read(isActing) && !read(isFetching) ? <Spinner label="Working" /> : null}
-        {notice ? <Text size="xs" tone="success">{notice}</Text> : null}
+        {notice ? <Text size="xs" tone={notice.isDone ? 'success' : 'warning'}>{notice.text}</Text> : null}
         {error ? <Text size="xs" tone="danger">{error}</Text> : null}
         {conflict ? (
           <Stack gap="xs">

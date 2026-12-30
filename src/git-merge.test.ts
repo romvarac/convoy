@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { fetchOrigin, readRepo } from './git'
-import { getLatest, mergeToDev, pushBranch } from './git-merge'
+import { getLatest, mergeToDev, pushBranch, updateLocal } from './git-merge'
 import { behind, BRANCH, commit, DEV, git, mergeable, OPTIONS } from './git.fixture'
 
 test('gets the latest release branch into the checked-out branch, and pushes nothing', async () => {
@@ -298,4 +298,32 @@ test('counts branches ending in -test as dev branches, after those ending in dev
   git(other, ['push', '-q', 'origin', '--delete', 'feature/APP-2-test', DEV])
   await fetchOrigin(path)
   assert.deepEqual(await names(), ['feature/APP-1-deploy-test'])
+})
+test('merging to dev updates the local dev branch too', async () => {
+  const { path, onOrigin } = mergeable()
+  git(path, ['fetch', '-q', 'origin'])
+  git(path, ['branch', '-q', DEV, `origin/${DEV}`])
+  const old = git(path, ['rev-parse', DEV])
+  assert.equal(await mergeToDev(path, BRANCH, DEV), `Merged into ${DEV} and pushed. Your local ${DEV} is up to date too.`)
+  assert.notEqual(onOrigin(DEV), old)
+  assert.equal(git(path, ['rev-parse', DEV]), onOrigin(DEV))
+  assert.equal(git(path, ['branch', '--show-current']), BRANCH)
+  git(path, ['branch', '-q', '--force', DEV, old])
+  assert.equal(await mergeToDev(path, BRANCH, DEV), `${DEV} already has this branch. Your local ${DEV} is up to date too.`)
+  assert.equal(git(path, ['rev-parse', DEV]), onOrigin(DEV))
+})
+test('merging to dev leaves a local dev branch with commits of its own alone', async () => {
+  const { path, onOrigin } = mergeable()
+  git(path, ['fetch', '-q', 'origin'])
+  git(path, ['checkout', '-q', '-b', DEV, `origin/${DEV}`])
+  commit(path, 'only here')
+  const own = git(path, ['rev-parse', DEV])
+  git(path, ['checkout', '-q', BRANCH])
+  assert.equal(await mergeToDev(path, BRANCH, DEV), `Merged into ${DEV} and pushed. Your local ${DEV} has 1 commit of its own, so it was left as it is.`)
+  assert.equal(git(path, ['rev-parse', DEV]), own)
+  assert.notEqual(onOrigin(DEV), own)
+})
+test('says why a local branch was not updated rather than fail, as the rest is done', async () => {
+  const { path } = mergeable()
+  assert.match(await updateLocal(path, BRANCH, '0'.repeat(40)), new RegExp(`^ Your local ${BRANCH} was left as it is: `))
 })

@@ -15,11 +15,11 @@ export function Chip({ tone, children }: { tone: Tone; children: OrcaNode }) {
   )
 }
 
-/** Coloured facts stand out as badges; the rest stays quiet. */
+/** Coloured facts stand out as badges; the rest stays quiet. Keyed by place: two merge requests can say the same, and Orca draws nothing when a key is there twice. */
 export function Facts({ facts }: { facts: Fact[] }) {
   return (
     <Box direction="row" gap="xs" wrap align="center">
-      {facts.map(({ text, tone }) => tone ? <Chip key={text} tone={tone}>{text}</Chip> : <Text key={text} size="xs" muted>{text}</Text>)}
+      {facts.map(({ text, tone }, index) => tone ? <Chip key={index} tone={tone}>{text}</Chip> : <Text key={index} size="xs" muted>{text}</Text>)}
     </Box>
   )
 }
@@ -46,7 +46,7 @@ export function Problems({ items, title = 'Some data is missing' }: { items: str
   if (items.length === 0) return null
   return (
     <Callout tone="warning" title={title}>
-      <Stack gap="xs">{items.map((item) => <Text key={item} size="xs">{item}</Text>)}</Stack>
+      <Stack gap="xs">{items.map((item, index) => <Text key={index} size="xs">{item}</Text>)}</Stack>
     </Callout>
   )
 }

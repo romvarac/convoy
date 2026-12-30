@@ -34,10 +34,15 @@ export async function requireOrigin(path: string, branch: string): Promise<strin
   return ref.sha
 }
 
-const CONFLICTS_SHOWN = 5
+const FILES_SHOWN = 5
+export const listFiles = (files: string[]) => files.slice(0, FILES_SHOWN).join(', ') + (files.length > FILES_SHOWN ? ` and ${files.length - FILES_SHOWN} more` : '')
 
-/** A merge that stopped at conflicts, before anything was changed. */
-export class ConflictError extends Error {}
+/** A merge that stopped at conflicts in `files`. */
+export class ConflictError extends Error {
+  constructor(message: string, readonly files: string[]) {
+    super(message)
+  }
+}
 
 /** The files of `theirs` merged into `ours`, with marks in the conflicting ones, made without touching the repo's own. */
 export async function mergeTree(path: string, ours: string, theirs: string): Promise<{ tree: string; conflicts: string[] }> {
@@ -55,8 +60,7 @@ export async function mergeTree(path: string, ours: string, theirs: string): Pro
 async function mergeFiles(path: string, ours: string, theirs: string, side: string): Promise<string> {
   const { tree, conflicts } = await mergeTree(path, ours, theirs)
   if (conflicts.length === 0) return tree
-  const more = conflicts.length > CONFLICTS_SHOWN ? ` and ${conflicts.length - CONFLICTS_SHOWN} more` : ''
-  throw new ConflictError(`not merged: ${side} conflicts in ${conflicts.slice(0, CONFLICTS_SHOWN).join(', ')}${more}. Nothing was changed`)
+  throw new ConflictError(`not merged: ${side} conflicts in ${listFiles(conflicts)}. Nothing was changed`, conflicts)
 }
 
 /** A commit that merges `theirs` into `ours`, or `theirs` itself when `ours` has nothing of its own. Moves no branch. */
@@ -82,22 +86,25 @@ export async function requireLatest(path: string, branch: string, releaseBranch:
   return requireOrigin(path, releaseBranch)
 }
 
+/** Points a local branch elsewhere. Unlike `update-ref`, refuses one that is checked out, here or in another worktree. */
+export const moveBranch = (path: string, branch: string, target: string) =>
+  run('git', ['branch', '--quiet', '--force', '--no-track', branch, target], path)
+
 /**
- * Moves the person's own release branch to `latest`, as they may start work from it. Says what it did, and
- * never fails: the ticket branch does not need it.
+ * Moves the person's own copy of a shared branch to `latest`, as they may work from it. Says what it did, and
+ * never fails: what was asked for is done without it.
  */
-export async function updateLocal(path: string, releaseBranch: string, latest: string): Promise<string> {
-  const local = (await readRefs(path, LOCAL)).find(({ name }) => name === releaseBranch)
-  if (!local || local.sha === latest) return ''
-  const own = await countNew(path, latest, local.sha)
-  if (own > 0) return ` Your local ${releaseBranch} has ${commits(own)} of its own, so it was left as it is.`
+export async function updateLocal(path: string, shared: string, latest: string): Promise<string> {
   try {
-    // Unlike `update-ref`, refuses a branch that is checked out in another worktree.
-    await run('git', ['branch', '--quiet', '--force', '--no-track', releaseBranch, latest], path)
+    const local = (await readRefs(path, LOCAL)).find(({ name }) => name === shared)
+    if (!local || local.sha === latest) return ''
+    const own = await countNew(path, latest, local.sha)
+    if (own > 0) return ` Your local ${shared} has ${commits(own)} of its own, so it was left as it is.`
+    await moveBranch(path, shared, latest)
   } catch (error) {
-    return ` Your local ${releaseBranch} was left as it is: ${(error as Error).message}`
+    return ` Your local ${shared} was left as it is: ${(error as Error).message}`
   }
-  return ` Your local ${releaseBranch} is up to date too.`
+  return ` Your local ${shared} is up to date too.`
 }
 
 /** Merges the release branch, as GitLab has it, into the checked-out branch, and updates the local one. Says what it did. */
@@ -162,8 +169,8 @@ export async function mergeToDev(path: string, branch: string, dev: string): Pro
   await fetchOrigin(path)
   const [source, target] = [await requireOrigin(path, branch), await requireOrigin(path, dev)]
   await requirePushed(path, branch, source)
-  if (await countNew(path, target, source) === 0) return `${dev} already has this branch.`
+  if (await countNew(path, target, source) === 0) return `${dev} already has this branch.${await updateLocal(path, dev, target)}`
   const merged = await mergeCommits(path, target, source, dev, `Merge branch '${branch}' into ${dev}`)
   await push(path, merged, dev, target)
-  return `Merged into ${dev} and pushed.`
+  return `Merged into ${dev} and pushed.${await updateLocal(path, dev, merged)}`
 }

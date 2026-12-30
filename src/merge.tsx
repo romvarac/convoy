@@ -52,7 +52,7 @@ export function MergeCard({ merge, isBusy, onOpen, onRefresh, onFinish, onCancel
             <Button size="sm" {...(left.length > 0 ? plain : bright)} disabled={isBusy} onPress={isToDev ? () => set(step, 'push') : onFinish}>
               {isToDev ? 'Finish and push' : 'Finish merge'}
             </Button>
-            {isCommitted ? null : <Button size="sm" variant="ghost" disabled={isBusy} onPress={() => set(step, 'cancel')}>Cancel merge</Button>}
+            <Button size="sm" variant="ghost" disabled={isBusy} onPress={() => set(step, 'cancel')}>Cancel merge</Button>
           </Box>
         )}
       </Stack>

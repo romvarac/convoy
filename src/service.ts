@@ -292,7 +292,7 @@ export function register(orca: OrcaWorkerApi, deps: Deps): void {
   })
   orca.panels.handle('repo.finishMerge', async (input) => {
     const { path, merge } = await requireMerge(await deps.loadConfig(), input)
-    return { message: await finishMerge(path, merge) }
+    return orConflict(finishMerge(path, merge))
   })
   orca.panels.handle('repo.cancelMerge', async (input) => {
     const { path, merge } = await requireMerge(await deps.loadConfig(), input)

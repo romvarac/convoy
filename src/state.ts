@@ -4,7 +4,7 @@ import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { isCiRunning } from './describe'
 import { ticketKeys } from './keys'
 import { resetMergeStep } from './merge'
-import type { BranchChanges, MergeAnswer, MergeView, TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
+import type { BranchChanges, MergeAnswer, MergeView, NeedView, TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
 const REQUEST_TIMEOUT_MS = 90_000
@@ -32,15 +32,17 @@ export const openFile = atom<{ branch: string; path: string } | null>(null)
 export const diff = atom<{ diff: string; isCut: boolean } | null>(null)
 export const repoFailure = atom<string | null>(null)
 /** What the last action did. */
-export const repoNotice = atom<string | null>(null)
+export const repoNotice = atom<{ text: string; isDone: boolean } | null>(null)
+/** Actions that failed after their repo was closed, so nobody saw it. Kept until the person closes them. */
+export const missedFailures = atom<string[]>([])
 /** The dev branch that a second press merges into and pushes. */
 export const devToConfirm = atom<string | null>(null)
 /** A merge that stopped at conflicts; `dev` is null for getting the latest. */
 type Conflict = { branch: string; dev: string | null }
 export const conflictFound = atom<(Conflict & { message: string }) | null>(null)
 export const showsAllDev = atom(false)
-/** What needs the person and has its repo shown right below; the text tells several of one repo apart. */
-export const needShown = atom<{ repo: string; text: string } | null>(null)
+/** What needed the person when its repo was opened right below it. `index` is its place, for once it is done. */
+export const needShown = atom<{ repo: string; text: string; url: string | null; index: number } | null>(null)
 export const isRepoListOpen = atom(true)
 /** The list of actions for every repo is open. */
 export const showsActions = atom(false)
@@ -48,7 +50,7 @@ export const showsActions = atom(false)
 export const isActing = atom(false)
 export type BulkKind = 'switch' | 'latest' | 'push'
 export type BulkTarget = { repo: string; branch: string; detail?: string }
-export type BulkResults = { kind: BulkKind; items: { repo: string; text: string; isDone: boolean }[] }
+export type BulkResults = { kind: BulkKind; items: { repo: string; label: string; text: string; isDone: boolean }[] }
 /** The repos that a second press acts on, and those it leaves out. */
 export const bulkPlan = atom<{ kind: BulkKind; targets: BulkTarget[]; leftOut: string[] } | null>(null)
 export const bulkProgress = atom<string | null>(null)
@@ -150,9 +152,9 @@ export function toggleRepo(name: string, hasBranch: boolean): Promise<void> | vo
 }
 
 /** A panel cannot scroll to a repo in the list, so it is shown where it was asked for. */
-export function showNeed({ repo, text }: { repo: string; text: string }, hasBranch: boolean): Promise<void> | void {
+export function showNeed({ repo, text, url }: NeedView, index: number, hasBranch: boolean): Promise<void> | void {
   showRepo(repo)
-  set(needShown, { repo, text })
+  set(needShown, { repo, text, url, index })
   if (hasBranch) return loadChanges()
 }
 export const hideNeed = () => showRepo(null)
@@ -171,19 +173,27 @@ export async function act(action: () => Promise<MergeAnswer | { done: true }>, i
   set(repoNotice, null)
   set(devToConfirm, null)
   set(conflictFound, null)
+  set(repoFailure, null)
+  const [ticketKey, repo] = [read(selected), read(openRepo)]
+  const isShown = () => read(selected) === ticketKey && read(openRepo) === repo
+  const fail = (message: string) =>
+    isShown() ? set(repoFailure, message) : set(missedFailures, [...read(missedFailures), `${ticketKey} ${repo}: ${message}`])
   let isAnswered = false
   let isDone = false
-  // Noted here, as the answer is not shown when the repo was closed meanwhile.
-  await askRepo(async () => {
+  try {
     const answer = await action()
     isAnswered = true
-    isDone = !('hasConflict' in answer && answer.hasConflict)
-    return answer
-  }, (answer) => {
-    if (!('message' in answer)) return
-    if (answer.hasConflict && conflict) set(conflictFound, { ...conflict, message: answer.message })
-    else set(repoNotice, answer.message)
-  })
+    const hasConflict = 'hasConflict' in answer && answer.hasConflict === true
+    isDone = !hasConflict
+    if ('message' in answer) {
+      const { message } = answer
+      if (hasConflict && !isShown()) fail(message)
+      else if (hasConflict && conflict) set(conflictFound, { ...conflict, message })
+      else if (isShown()) set(repoNotice, { text: message, isDone })
+    }
+  } catch (error) {
+    fail((error as Error).message)
+  }
   set(isActing, false)
   if (isAnswered && isChange) await load()
   return isDone

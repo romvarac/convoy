@@ -4,14 +4,15 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, ToolError } from './exec'
-import { commits, countNew, currentBranchOf, fetchOrigin, LOCAL, ORIGIN, readRefs, readStatus, requireSafeSettings } from './git'
-import { CHANGE_TIMEOUT_MS, KEEP_IGNORED, mergeCommits, mergeTree, moveForward, push, requireLatest, requireOneAddress, requireOrigin, requirePushed, switchBranch, updateLocal } from './git-merge'
+import { commits, countNew, fetchOrigin, LOCAL, ORIGIN, readRefs, readStatus, requireSafeSettings } from './git'
+import { CHANGE_TIMEOUT_MS, ConflictError, KEEP_IGNORED, listFiles, mergeCommits, mergeTree, moveBranch, moveForward, push, requireLatest, requireOneAddress, requireOrigin, requirePushed, switchBranch, updateLocal } from './git-merge'
 import type { MergeView } from './protocol'
 import type { GitRepo } from './rules'
 
 type Merge = Pick<MergeView, 'branch' | 'into' | 'from'>
 const isToDev = ({ branch, into }: Merge) => into !== branch
 const messageOf = ({ into, from }: Merge) => `Merge branch '${from}' into ${into}`
+const catchUpMessage = (dev: string) => `Merge branch '${dev}' of GitLab`
 
 async function shaOf(path: string, name: string): Promise<string | null> {
   try {
@@ -46,6 +47,27 @@ async function readLeft(path: string): Promise<string[]> {
   return files.filter((_, index) => left[index]).map(([file]) => file)
 }
 
+/** What each commit that GitLab lacks merged into the checked-out branch, the newest first; null for one that is no merge. */
+async function readTaken(path: string, pushed: string): Promise<(string | null)[]> {
+  const out = await run('git', ['rev-list', '--first-parent', '--parents', `${pushed}..HEAD`], path)
+  return out.split('\n').filter(Boolean).map((line) => line.split(' ')[2] ?? null)
+}
+
+/** How many commits of `sha` are in none of `refs`. */
+const countOutside = async (path: string, sha: string, refs: string[]) =>
+  Number(await run('git', ['rev-list', '--count', sha, '--not', ...refs], path))
+
+type Branch = GitRepo['branches'][number]
+const refsOf = ({ name, originSha }: Branch) => [`${LOCAL}${name}`, ...(originSha === null ? [] : [originSha])]
+
+/** The ticket branch that was merged. It may have moved on since, as teammates push to it too. */
+async function findSource(path: string, own: Branch[], taken: (string | null)[]): Promise<Branch | undefined> {
+  const shas = taken.filter((sha) => sha !== null)
+  const exact = own.find(({ originSha }) => originSha !== null && shas.includes(originSha))
+  if (exact) return exact
+  for (const branch of own) for (const sha of shas) if (await countOutside(path, sha, refsOf(branch)) === 0) return branch
+}
+
 /** The merge of this ticket that is under way in the repo, or committed to a dev branch but not pushed. */
 export async function readMerge(
   path: string,
@@ -61,12 +83,12 @@ export async function readMerge(
     if (!incoming || await countNew(path, `${ORIGIN}${releaseBranch}`, incoming) > 0) return null
     return { branch: currentBranch, into: currentBranch, from: releaseBranch, left: await readLeft(path), isCommitted: false }
   }
-  const [base, theirs] = incoming ? ['HEAD', incoming] : [await shaOf(path, 'HEAD^1'), await shaOf(path, 'HEAD^2')]
-  const branch = own.find(({ originSha }) => originSha !== null && originSha === theirs)
   const pushed = `${ORIGIN}${currentBranch}`
+  const taken = [...await readTaken(path, pushed), ...(incoming ? [incoming] : [])]
+  const branch = await findSource(path, own, taken)
+  if (!branch) return null
   // Other commits that only this Mac has would be pushed along, so those are left to the person.
-  if (!branch || !base || await countNew(path, pushed, base) > 0) return null
-  if (!incoming && await countNew(path, pushed, 'HEAD') === 0) return null
+  for (const sha of taken) if (sha === null || await countOutside(path, sha, [pushed, ...refsOf(branch)]) > 0) return null
   return { branch: branch.name, into: currentBranch, from: branch.name, left: await readLeft(path), isCommitted: !incoming }
 }
 
@@ -113,8 +135,6 @@ export async function startMerge(path: string, merge: Merge): Promise<void> {
   }
 }
 
-const listFiles = (files: string[]) => files.slice(0, 5).join(', ') + (files.length > 5 ? ` and ${files.length - 5} more` : '')
-
 /** Lines with conflict marks that neither side had. */
 async function readStagedMarks(path: string): Promise<string[]> {
   const [ours, theirs] = await Promise.all(['HEAD', 'MERGE_HEAD'].map(async (side) =>
@@ -130,7 +150,8 @@ async function commitMerge(path: string, merge: Merge): Promise<void> {
   if (edited.length > 0) await run('git', ['--literal-pathspecs', 'add', '--update', '--', ...new Set(edited)], path)
   const marked = await readStagedMarks(path)
   if (marked.length > 0) throw new Error(`not finished: conflict marks are left in ${listFiles(marked)}`)
-  await run('git', ['commit', '--quiet', '-m', messageOf(merge)], path, CHANGE_TIMEOUT_MS)
+  const isCatchUp = isToDev(merge) && await countNew(path, `${ORIGIN}${merge.into}`, 'MERGE_HEAD') === 0
+  await run('git', ['commit', '--quiet', '-m', isCatchUp ? catchUpMessage(merge.into) : messageOf(merge)], path, CHANGE_TIMEOUT_MS)
 }
 
 /** Commits the merge; one to a dev branch is also pushed, and the ticket branch checked out again. Says what it did. */
@@ -149,19 +170,26 @@ export async function finishMerge(path: string, merge: MergeView): Promise<strin
   const head = (await run('git', ['rev-parse', 'HEAD'], path)).trim()
   // Teammates may have pushed to dev while the conflicts were being resolved.
   const isBehind = await countNew(path, head, target) > 0
-  await push(path, isBehind ? await mergeCommits(path, head, target, `the newer ${into} on GitLab`, `Merge branch '${into}' of GitLab`) : head, into, target)
+  const merged = isBehind ? await mergeCommits(path, head, target, into, catchUpMessage(into)).catch(async (error) => {
+    if (!(error instanceof ConflictError)) throw error
+    await mergeInPlace(path, target, catchUpMessage(into))
+    throw new ConflictError(`Not pushed yet: GitLab has newer commits in ${into} that conflict in ${listFiles(error.files)}. Resolve that too, then finish again`, error.files)
+  }) : head
+  await push(path, merged, into, target)
   try {
     await switchBranch(path, branch)
   } catch (error) {
     return `Merged into ${into} and pushed. Still on ${into}: ${(error as Error).message}`
   }
-  return `Merged into ${into} and pushed.`
+  return `Merged into ${into} and pushed.${await updateLocal(path, into, merged)}`
 }
 
 /** Drops the merge and what was resolved so far, and checks out the ticket branch. */
 export async function cancelMerge(path: string, merge: MergeView): Promise<void> {
-  if (merge.isCommitted) throw new Error('not cancelled: the merge is already committed')
   await requireSafeSettings(path, 'cancelled')
-  await run('git', ['merge', '--abort'], path, CHANGE_TIMEOUT_MS)
-  if (await currentBranchOf(path) !== merge.branch) await switchBranch(path, merge.branch)
+  if (!merge.isCommitted) await run('git', ['merge', '--abort'], path, CHANGE_TIMEOUT_MS)
+  if (!isToDev(merge)) return
+  await switchBranch(path, merge.branch)
+  // What only the local dev branch has is this merge, or `readMerge` would not have shown it.
+  await moveBranch(path, merge.into, await requireOrigin(path, merge.into))
 }

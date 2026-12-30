@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { readRepo } from './git'
+import { fetchOrigin, readRepo } from './git'
 import { BRANCH, branchOf, commit, conflicting, DEV, git, OPTIONS } from './git.fixture'
 import { cancelMerge, finishMerge, readMerge, startMerge } from './resolve'
 
@@ -49,7 +49,6 @@ test('finishes a merge that was committed in the editor', async () => {
   writeFileSync(join(path, 'mine.txt'), 'both')
   git(path, ['commit', '-q', '-a', '--no-edit'])
   assert.deepEqual(await stateOf(path), { ...TO_DEV, left: [], isCommitted: true })
-  await assert.rejects(cancel(path), /already committed/)
   assert.equal(await finish(path), `Merged into ${DEV} and pushed.`)
   assert.equal(branchOf(path), BRANCH)
 })
@@ -144,5 +143,74 @@ test('sees no merge of the ticket when there is none', async () => {
   assert.equal(await stateOf(path), null)
   git(path, ['fetch', '-q', 'origin'])
   git(path, ['checkout', '-q', '-b', DEV, `origin/${DEV}`])
+  assert.equal(await stateOf(path), null)
+})
+test('leaves the local dev branch as GitLab has it, also when a teammate pushed while conflicts were resolved', async () => {
+  const { path, other, onOrigin } = conflicting()
+  await startMerge(path, TO_DEV)
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  commit(other, 'teammate meanwhile')
+  git(other, ['push', '-q', 'origin', DEV])
+  assert.equal(await finish(path), `Merged into ${DEV} and pushed. Your local ${DEV} is up to date too.`)
+  assert.equal(git(path, ['rev-parse', DEV]), onOrigin(DEV))
+  assert.equal(branchOf(path), BRANCH)
+})
+/** Finishes a merge to dev after a teammate changed the same file there. */
+async function overtaken() {
+  const repo = conflicting()
+  const { path, other, write } = repo
+  await startMerge(path, TO_DEV)
+  write(other, 'mine.txt', 'theirs again')
+  commit(other, 'the same file')
+  git(other, ['push', '-q', 'origin', DEV])
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  await assert.rejects(finish(path), /^Error: Not pushed yet: GitLab has newer commits in feature\/APP-179-dev that conflict in mine\.txt/)
+  return repo
+}
+test('goes on with a new conflict when a teammate changed the same file on dev meanwhile', async () => {
+  const { path, onOrigin } = await overtaken()
+  const theirs = onOrigin(DEV)
+  assert.deepEqual(await stateOf(path), { ...TO_DEV, left: ['mine.txt'], isCommitted: false })
+  writeFileSync(join(path, 'mine.txt'), 'all three')
+  assert.equal(await finish(path), `Merged into ${DEV} and pushed.`)
+  assert.equal(git(path, ['show', `origin/${DEV}:mine.txt`]), 'all three')
+  assert.equal(git(path, ['log', '-1', '--format=%s', `origin/${DEV}`]), `Merge branch '${DEV}' of GitLab`)
+  assert.deepEqual(['', BRANCH].map((branch) => git(path, ['rev-list', '--count', branch ? `origin/${branch}` : theirs, '--not', `origin/${DEV}`])), ['0', '0'])
+  assert.deepEqual([branchOf(path), await stateOf(path)], [BRANCH, null])
+})
+test('finishes such a second merge when the editor committed it', async () => {
+  const { path } = await overtaken()
+  writeFileSync(join(path, 'mine.txt'), 'all three')
+  git(path, ['commit', '-q', '-a', '--no-edit'])
+  assert.deepEqual(await stateOf(path), { ...TO_DEV, left: [], isCommitted: true })
+  assert.equal(await finish(path), `Merged into ${DEV} and pushed.`)
+  assert.equal(git(path, ['show', `origin/${DEV}:mine.txt`]), 'all three')
+})
+test('cancelling drops a merge that was committed but not pushed, so it can be started again', async () => {
+  const { path, onOrigin } = await overtaken()
+  await cancel(path)
+  assert.deepEqual([branchOf(path), git(path, ['status', '--porcelain']), git(path, ['rev-parse', DEV])], [BRANCH, '', onOrigin(DEV)])
+  await startMerge(path, TO_DEV)
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  git(path, ['commit', '-q', '-a', '--no-edit'])
+  await cancel(path)
+  assert.deepEqual([branchOf(path), git(path, ['rev-parse', DEV])], [BRANCH, onOrigin(DEV)])
+})
+test('still sees the merge after a teammate pushed to the ticket branch', async () => {
+  const { path, other } = conflicting()
+  await startMerge(path, TO_DEV)
+  git(other, ['fetch', '-q', 'origin'])
+  git(other, ['checkout', '-q', '-B', 'tmp', `origin/${BRANCH}`])
+  commit(other, 'more for the ticket')
+  git(other, ['push', '-q', 'origin', `HEAD:${BRANCH}`])
+  await fetchOrigin(path)
+  assert.deepEqual(await stateOf(path), { ...TO_DEV, left: ['mine.txt'], isCommitted: false })
+})
+test('leaves commits on dev that are not merges of the ticket to the person', async () => {
+  const { path } = conflicting()
+  await startMerge(path, TO_DEV)
+  writeFileSync(join(path, 'mine.txt'), 'both')
+  git(path, ['commit', '-q', '-a', '--no-edit'])
+  commit(path, 'other work')
   assert.equal(await stateOf(path), null)
 })

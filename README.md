@@ -17,14 +17,16 @@ Convoy changes a repo, or GitLab, only when you press one of these:
 - **Push** sends your ticket branch to GitLab. It never forces, and refuses when GitLab has commits you do not.
   **Push all** does this for every branch of the ticket with something to push, after you confirm.
 - **Merge to …dev** also **changes GitLab**. After you confirm, it merges the ticket branch,
-  as GitLab has it, into a dev branch and pushes that. Your files and checked-out branch stay as they are.
+  as GitLab has it, into a dev branch and pushes that. Your files and checked-out branch stay as they are,
+  and your local copy of that dev branch is updated unless it has commits of its own.
   Any branch on GitLab whose name ends in `dev` or `-test` counts, unless you set one for the repo. Those
   ending in `dev` come first, and of these the most recently used one is offered
   first. It never creates a dev branch.
 
 A merge with conflicts changes nothing and names the files. **Resolve in editor** then starts that merge in
 the repo itself and opens it in your editor. For a dev branch, the repo is on that branch until you press
-**Finish and push** or **Cancel merge**; both go back to the ticket branch. Finishing refuses while conflicts are left.
+**Finish and push** or **Cancel merge**; both go back to the ticket branch. Finishing refuses while conflicts are left. If someone
+changed the same files on the dev branch meanwhile, you resolve that too before anything is pushed.
 
 These do not run the repo's git hooks. The merge order and ignored repos you set are
 kept in `~/.local/share/convoy/<ticket>.json`.
@@ -40,10 +42,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.9.1](https://github.com/romvarac/convoy/releases/tag/v0.9.1)
+Current version: [v0.9.2](https://github.com/romvarac/convoy/releases/tag/v0.9.2)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.9.1
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.9.2
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files

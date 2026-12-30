@@ -680,9 +680,9 @@ test('a merge of the latest finishes at once, as nothing is pushed', async () =>
   assert.deepEqual(s.acts, [['finishMerge', { key: 'APP-179', repo: 'web-app', branch: BRANCH, into: BRANCH }]])
   await view.unmount()
 })
-test('a merge committed in the editor can be pushed or left, not cancelled', async () => {
+test('a merge committed in the editor can be pushed or cancelled', async () => {
   const view = await start({ branch: BRANCH, ticket: merging({ left: [], isCommitted: true }) }).view
-  assert.equal(view.find({ text: 'Cancel merge' }), null)
+  assert.ok(view.find({ text: 'Cancel merge' }))
   assert.ok(view.find({ text: 'Finish and push' }))
   assert.ok(view.find({ text: 'Switch to ticket branch' }))
   await view.unmount()
@@ -967,14 +967,88 @@ test('folds the list of repos, apart from an open one', async () => {
   assert.deepEqual(shown(), ['two'])
   await view.unmount()
 })
-test('goes on showing an open repo in the list once it needs nothing more', async () => {
+test('keeps the repo where it was shown once it needs nothing more, with what was done', async () => {
   let view: TicketView = needing()
   const s = start({ branch: BRANCH, ticket: () => view })
   const mounted = await s.view
   await mounted.press(mounted.findAll({ text: 'Show repo' })[0])
   view = { ...view, needs: [] }
   await mounted.press({ label: 'Refresh' })
+  assert.ok(mounted.find({ text: 'one is shown above' }))
+  assert.equal(mounted.findAll({ text: 'Open editor' }).length, 1)
+  await mounted.press({ text: 'one', type: 'Button' })
   assert.equal(mounted.find({ text: 'one is shown above' }), null)
-  assert.ok(mounted.find({ text: 'Open editor' }))
+  assert.equal(mounted.findAll({ text: 'one', type: 'Button' }).length, 1)
   await mounted.unmount()
+})
+const isDrawn = (view: View) => [view.findAll({ text: 'APP-179', type: 'Heading' }).length, view.errors.length + view.warnings.length]
+test('draws a branch with two merge requests that say the same', async () => {
+  const repo = sampleRepo('one')
+  const mr = (iid: number, into: string | null) => ({ iid, url: `https://gitlab.example.com/${iid}`, state: 'open' as const, draft: false, ci: 'manual', conflict: 'no' as const, createdAt: NOW, review: null, into })
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [{ ...repo, branches: [{ ...repo.branches[0], mrs: [mr(1, null), mr(2, 'feature/APP-1')] }] }] }) }).view
+  assert.deepEqual(isDrawn(view), [1, 0])
+  assert.equal(view.findAll({ text: 'CI manual', type: 'Text' }).length, 2)
+  await view.unmount()
+})
+test('draws two items of one repo that say the same, and opens the repo at one of them', async () => {
+  const needs = [1, 2].map((iid) => ({ repo: 'one', text: 'CI failed', url: `https://gitlab.example.com/${iid}`, linkText: `Open !${iid}`, isBroken: true }))
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, waiting: [], needs, repos: [sampleRepo('one')] }) }).view
+  assert.deepEqual(isDrawn(view), [1, 0])
+  await view.press(view.findAll({ text: 'Show repo' })[1])
+  assert.deepEqual([view.findAll({ text: 'one', type: 'Button' }).length, view.findAll({ text: 'Hide repo' }).length], [1, 1])
+  await view.unmount()
+})
+test('draws a merge order that names a repo twice', async () => {
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, record: { ...SAMPLE.record, mergeOrder: ['web-app', 'web-app'] } }) }).view
+  assert.deepEqual(isDrawn(view), [1, 0])
+  await view.unmount()
+})
+test('pushes two branches of one repo, and says which is which', async () => {
+  const repo = sampleRepo('one')
+  const sync = { kind: 'counts' as const, ahead: 2, behind: 0 }
+  const s = start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [{ ...repo, branches: ['feature/APP-179-a', 'feature/APP-179-b'].map((name) => ({ ...repo.branches[0], name, sync })) }] }) })
+  const view = await s.view
+  await pressForAll(view, 'Push all')
+  assert.ok(view.find({ label: 'Push 2 branches?' }))
+  assert.ok(view.find({ text: 'one APP-179-b: 2 commits' }))
+  await view.press({ text: 'Push 2 branches' })
+  assert.deepEqual(s.acts.map(([, input]) => (input as { branch: string }).branch), ['feature/APP-179-a', 'feature/APP-179-b'])
+  assert.ok(view.find({ label: '2 of 2 branches pushed' }))
+  assert.ok(view.find({ text: 'one APP-179-a: Pushed 2 commits.' }))
+  assert.deepEqual(isDrawn(view), [1, 0])
+  await view.unmount()
+})
+/** Two repos on the ticket; `leave` is pressed while the action on the first still runs. */
+async function leaving(options: Parameters<typeof start>[0], leave: { text: string; type?: 'Button' }) {
+  let release = () => {}
+  const hold = new Promise<void>((done) => { release = done })
+  const of = (name: string) => { const repo = sampleRepo(name); return { ...repo, checkout: 'ok' as const, currentBranch: repo.branches[0].name } }
+  const view = await start({ branch: BRANCH, hold, ticket: () => ({ ...SAMPLE, needs: [], waiting: [], repos: [of('one'), of('two')] }), ...options }).view
+  await view.press({ text: 'one', type: 'Button' })
+  const pressed = view.press({ text: 'Get latest' })
+  await tick()
+  const left = view.press(leave)
+  await tick()
+  release()
+  await Promise.all([pressed, left])
+  return view
+}
+test('says what failed when another repo was opened meanwhile, until it is closed', async () => {
+  const view = await leaving({ failFor: 'one' }, { text: 'two', type: 'Button' })
+  assert.ok(view.find({ text: 'APP-179 one: not merged: main conflicts in a.go' }))
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ text: 'APP-179 one: not merged: main conflicts in a.go' }))
+  await view.press({ text: 'Close' })
+  assert.equal(view.find({ text: /not merged/ }), null)
+  await view.unmount()
+})
+test('says that a merge stopped at a conflict when the repo was closed meanwhile', async () => {
+  const view = await leaving({ conflict: true }, { text: 'one', type: 'Button' })
+  assert.ok(view.find({ text: 'APP-179 one: not merged: main conflicts in a.go' }))
+  await view.unmount()
+})
+test('says what failed on the list too, when the ticket was left meanwhile', async () => {
+  const view = await leaving({ failFor: 'one' }, { text: 'All tickets' })
+  assert.ok(view.find({ text: 'APP-179 one: not merged: main conflicts in a.go' }))
+  await view.unmount()
 })
