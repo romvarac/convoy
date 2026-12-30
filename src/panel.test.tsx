@@ -936,3 +936,45 @@ test('closes the list once an action is chosen, or another ticket opened', async
   assert.equal(view.find({ text: 'Fetch' }), null)
   await view.unmount()
 })
+const needing = () => ({ ...SAMPLE, waiting: [], lastWork: null, repos: [sampleRepo('one'), sampleRepo('two')], needs: [
+  { repo: 'one', text: 'uncommitted files', url: null, linkText: null, isBroken: false }, { repo: 'two', text: 'CI failed', url: 'https://gitlab.example.com/mr/2', linkText: 'Open !2', isBroken: true }] })
+test('shows the repo that needs the person right below, and only once', async () => {
+  const s = start({ branch: BRANCH, ticket: needing })
+  const view = await s.view
+  assert.equal(view.findAll({ text: 'Show repo' }).length, 2)
+  assert.equal(view.findAll({ text: /^Open !2$|Open GitLab/ }).length, 1)
+  await view.press(view.findAll({ text: 'Show repo' })[0])
+  assert.deepEqual(s.changesAsked, ['one'])
+  assert.equal(view.findAll({ text: 'one', type: 'Button' }).length, 1)
+  assert.ok(view.find({ text: 'one is shown above' }))
+  await view.press({ text: 'Open editor' })
+  assert.deepEqual(s.acts, [['openEditor', { repo: 'one' }]])
+  await view.press({ text: 'Hide repo' })
+  assert.equal(view.find({ text: 'Open editor' }), null)
+  assert.equal(view.find({ text: 'one is shown above' }), null)
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('folds the list of repos, apart from an open one', async () => {
+  const view = await start({ branch: BRANCH, ticket: needing }).view
+  const shown = () => ['one', 'two'].filter((text) => view.find({ text, type: 'Button' }))
+  assert.deepEqual(shown(), ['one', 'two'])
+  await view.press({ text: 'Repos' })
+  assert.deepEqual(shown(), [])
+  await view.press({ text: 'Repos' })
+  await view.press({ text: 'two', type: 'Button' })
+  await view.press({ text: 'Repos' })
+  assert.deepEqual(shown(), ['two'])
+  await view.unmount()
+})
+test('goes on showing an open repo in the list once it needs nothing more', async () => {
+  let view: TicketView = needing()
+  const s = start({ branch: BRANCH, ticket: () => view })
+  const mounted = await s.view
+  await mounted.press(mounted.findAll({ text: 'Show repo' })[0])
+  view = { ...view, needs: [] }
+  await mounted.press({ label: 'Refresh' })
+  assert.equal(mounted.find({ text: 'one is shown above' }), null)
+  assert.ok(mounted.find({ text: 'Open editor' }))
+  await mounted.unmount()
+})

@@ -92,8 +92,8 @@ export type BranchChanges = {
 }
 
 export type LinkView = { repo: string; text: string; url: string; linkText: string }
-/** `isBroken`: something failed, rather than being left to do. */
-export type NeedView = LinkView & { isBroken: boolean }
+/** `isBroken`: something failed, rather than being left to do. The link is null for what is only on this computer. */
+export type NeedView = { repo: string; text: string; url: string | null; linkText: string | null; isBroken: boolean }
 /** `since`: when the waiting began, if known. */
 export type WaitView = LinkView & { since: number | null }
 

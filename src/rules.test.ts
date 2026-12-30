@@ -255,7 +255,7 @@ test('does not offer an MR for a branch GitLab does not have', () => {
   r.branches[0].originSha = null
   const t = build({ repos: [r] })
   assert.equal(t.repos[0].branches[0].createMrUrl, null)
-  assert.deepEqual(t.needs.map((n) => n.linkText), ['Open GitLab', 'Open GitLab'])
+  assert.deepEqual(t.needs.map((n) => [n.text, n.linkText, n.url]), [['branch not pushed', null, null], ['no MR', null, null]])
 })
 test('does not offer an MR when one is open, all is merged, or GitLab was not read', () => {
   const urls = (over: Partial<TicketInput>) => build({ repos: [repo('a')], ...over }).repos[0].branches[0].createMrUrl

@@ -105,6 +105,10 @@ function RepoActions({ repo, ticketKey }: { repo: RepoView; ticketKey: string })
         <Button size="sm" variant="outline" icon="terminal" disabled={isBusy}
           onPress={() => act(() => plugin.request('repo.openTerminal', { repo: repo.name }), false)}>Terminal</Button>
       )}
+      {repo.checkout === 'not-cloned' ? null : (
+        <Button size="sm" variant="outline" disabled={isBusy}
+          onPress={() => act(() => plugin.request('repo.openEditor', { repo: repo.name }), false)}>Open editor</Button>
+      )}
     </>
   )
 }
@@ -171,12 +175,14 @@ function RepoDetails({ repo, hasBranch, ticketKey }: { repo: RepoView; hasBranch
 
 const devFacts = (merge: DevMerge): Fact[] => [devFact(merge), ...(merge.pipeline ? [pipelineFact(merge.pipeline.status)] : [])]
 
+export const hasLocalBranch = (repo: RepoView) => repo.branches.some((branch) => branch.name !== null)
+
 export function Repo({ repo, now, ticketKey }: { repo: RepoView; now: number; ticketKey: string }) {
   const { merge } = repo
   const checkout = describeCheckout(repo)
   const isWrong = isElsewhere(repo)
   const isOpen = read(openRepo) === repo.name
-  const hasBranch = repo.branches.some((branch) => branch.name !== null)
+  const hasBranch = hasLocalBranch(repo)
   const factsOf = (branch: BranchView) =>
     [...branchFacts(branch, now, repo.stage === null), ...(repo.devMerge?.branch === branch.name ? devFacts(repo.devMerge) : [])]
   const urgent = worstTone(repo.branches.filter(({ isDev }) => !isDev).flatMap(factsOf)) ?? (isWrong || merge ? 'warning' : repo.stage === 'merged' ? 'success' : undefined)

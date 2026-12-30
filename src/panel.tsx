@@ -7,10 +7,10 @@ import { isCiRunning, stageTone } from './describe'
 import { ActionList, ForAll } from './for-all'
 import { Chip, Panelled, Problems, SectionTitle, STAGE_NAMES } from './parts'
 import { LISTED_WEEKS, type NeedView, type TicketView, type WaitView } from './protocol'
-import { Repo } from './repo'
+import { hasLocalBranch, Repo } from './repo'
 import {
-  failure, fetchProblems, finishTags, isActing, isFetching, isLoading, list, load, loadTags, missing, open,
-  orderDraft, restart, saveOrder, saveRecord, selected, showsActions, tags, ticket
+  failure, fetchProblems, finishTags, hideNeed, isActing, isFetching, isLoading, isRepoListOpen, list, load, loadTags, missing,
+  needShown, open, openRepo, orderDraft, restart, saveOrder, saveRecord, selected, showNeed, showsActions, tags, ticket
 } from './state'
 
 export { setup } from './state'
@@ -112,15 +112,41 @@ function Wait({ wait }: { wait: WaitView }) {
   )
 }
 
-function Need({ need }: { need: NeedView }) {
+function Need({ need, view }: { need: NeedView; view: TicketView }) {
+  const { url, linkText } = need
+  const repo = view.repos.find(({ name }) => name === need.repo)
+  const isShown = isSame(read(needShown), need)
   return (
-    <Row justify="between">
-      <Stack gap="xs">
-        <Text weight="medium">{need.repo}</Text>
-        <Row><Chip tone={need.isBroken ? 'danger' : 'warning'}>{need.text}</Chip></Row>
-      </Stack>
-      <Button variant="outline" size="sm" onPress={() => shell.openExternal(need.url)}>{need.linkText}</Button>
-    </Row>
+    <Stack gap="sm">
+      <Row justify="between">
+        <Stack gap="xs">
+          <Text weight="medium">{need.repo}</Text>
+          <Row><Chip tone={need.isBroken ? 'danger' : 'warning'}>{need.text}</Chip></Row>
+        </Stack>
+        <Row gap="sm">
+          {url === null ? null : <Button variant="outline" size="sm" onPress={() => shell.openExternal(url)}>{linkText}</Button>}
+          {repo ? (
+            <Button variant="outline" size="sm" onPress={() => (isShown ? hideNeed() : showNeed(need, hasLocalBranch(repo)))}>{isShown ? 'Hide repo' : 'Show repo'}</Button>
+          ) : null}
+        </Row>
+      </Row>
+      {repo && isShown ? <Repo repo={repo} now={view.readAt} ticketKey={view.key} /> : null}
+    </Stack>
+  )
+}
+
+const isSame = (shown: { repo: string; text: string } | null, need: NeedView) => shown?.repo === need.repo && shown.text === need.text
+
+/** Folded, it still has the open repo, as that shows how an action went. */
+function RepoList({ view }: { view: TicketView }) {
+  const above = view.needs.find((need) => isSame(read(needShown), need))?.repo
+  const repos = read(isRepoListOpen) ? view.repos : view.repos.filter(({ name }) => name === read(openRepo) && name !== above)
+  return (
+    <>
+      {repos.map((repo) => repo.name === above
+        ? <Text key={repo.name} size="xs" muted>{`${repo.name} is shown above`}</Text>
+        : <Repo key={repo.name} repo={repo} now={view.readAt} ticketKey={view.key} />)}
+    </>
   )
 }
 
@@ -186,7 +212,7 @@ function Ticket({ view }: { view: TicketView }) {
       {view.needs.length > 0 ? (
         <Stack gap="sm">
           <SectionTitle text="Needs you" count={view.needs.length} tone={view.needs.some((need) => need.isBroken) ? 'danger' : 'warning'} />
-          {view.needs.map((need) => <Need key={`${need.repo} ${need.text}`} need={need} />)}
+          {view.needs.map((need) => <Need key={`${need.repo} ${need.text}`} need={need} view={view} />)}
         </Stack>
       ) : null}
       {view.waiting.length > 0 ? (
@@ -205,7 +231,7 @@ function Ticket({ view }: { view: TicketView }) {
       <Stack gap="sm">
         <Row justify="between">
           <Stack gap="none">
-            <Heading level={3}>Repos</Heading>
+            <Row><Button size="sm" variant="ghost" icon={read(isRepoListOpen) ? 'collapse' : 'expand'} onPress={() => set(isRepoListOpen, !read(isRepoListOpen))}>Repos</Button></Row>
             <Text size="xs" tone={view.rightBranch === counts.total ? 'success' : 'warning'}>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text>
           </Stack>
           <Row gap="sm">
@@ -216,7 +242,7 @@ function Ticket({ view }: { view: TicketView }) {
         </Row>
         {read(showsActions) && !read(isActing) ? <ActionList view={view} /> : null}
         <ForAll ticketKey={view.key} />
-        {view.repos.map((repo) => <Repo key={repo.name} repo={repo} now={view.readAt} ticketKey={view.key} />)}
+        <RepoList view={view} />
       </Stack>
       <EditRecord view={view} />
       <Text size="xs" muted>Read <RelativeTime at={view.readAt} />. Pull and push counts are from your last fetch.{isCiRunning(view.repos) ? ' Refreshes by itself while CI runs.' : ''}</Text>

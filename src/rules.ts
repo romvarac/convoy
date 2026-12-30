@@ -213,13 +213,11 @@ function buildRepo(project: string, git: GitRepo | undefined, allMrs: Mr[], inpu
 
   const needs: Need[] = []
   const waiting: WaitView[] = []
-  const linkTo = (mr?: Mr) => ({
-    url: mr?.url ?? `https://${input.host}/${project}/-/merge_requests`,
-    linkText: mr ? `Open !${mr.iid}` : 'Open GitLab'
-  })
-  const need = (urgency: number, text: string, mr?: Mr) => needs.push({ repo: name, text, urgency, ...linkTo(mr) })
+  const linkTo = (mr: Mr) => ({ url: mr.url, linkText: `Open !${mr.iid}` })
+  const NO_LINK = { url: null, linkText: null }
+  const need = (urgency: number, text: string, mr?: Mr) => needs.push({ repo: name, text, urgency, ...(mr ? linkTo(mr) : NO_LINK) })
   const needMr = (text: string, url: string | null | undefined) =>
-    needs.push({ repo: name, text, urgency: URGENCY.noMr, ...(url ? { url, linkText: 'Create MR' } : linkTo()) })
+    needs.push({ repo: name, text, urgency: URGENCY.noMr, ...(url ? { url, linkText: 'Create MR' } : NO_LINK) })
   if (!isMerged) {
     for (const mr of decidingMrs(mrs)) {
       if (CI_NEEDS_PERSON[mr.ci]) need(URGENCY.ci, CI_NEEDS_PERSON[mr.ci], mr)

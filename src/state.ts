@@ -39,6 +39,9 @@ export const devToConfirm = atom<string | null>(null)
 type Conflict = { branch: string; dev: string | null }
 export const conflictFound = atom<(Conflict & { message: string }) | null>(null)
 export const showsAllDev = atom(false)
+/** What needs the person and has its repo shown right below; the text tells several of one repo apart. */
+export const needShown = atom<{ repo: string; text: string } | null>(null)
+export const isRepoListOpen = atom(true)
 /** The list of actions for every repo is open. */
 export const showsActions = atom(false)
 /** An action or a fetch is changing a repo, so no other may start. */
@@ -117,6 +120,7 @@ function showRepo(name: string | null): void {
   set(conflictFound, null)
   resetMergeStep()
   set(showsAllDev, false)
+  set(needShown, null)
 }
 
 /** Runs `ask`, and drops its answer when another repo or file was opened meanwhile. */
@@ -144,6 +148,14 @@ export function toggleRepo(name: string, hasBranch: boolean): Promise<void> | vo
   showRepo(name)
   if (hasBranch) return loadChanges()
 }
+
+/** A panel cannot scroll to a repo in the list, so it is shown where it was asked for. */
+export function showNeed({ repo, text }: { repo: string; text: string }, hasBranch: boolean): Promise<void> | void {
+  showRepo(repo)
+  set(needShown, { repo, text })
+  if (hasBranch) return loadChanges()
+}
+export const hideNeed = () => showRepo(null)
 
 export function showFile(branch: string, path: string): Promise<void> {
   const input = { key: read(selected) ?? '', repo: read(openRepo) ?? '', branch, path }
