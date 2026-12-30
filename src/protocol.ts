@@ -139,6 +139,10 @@ export type TicketListItem = {
   stalled: boolean
 }
 
+/** The newest comment of one ticket that tags the person and is neither answered nor done. `ids`: all of those. */
+export type TagView = { key: string; title: string; author: string; at: number; text: string; url: string; ids: string[] }
+export type TagsAnswer = { tags: TagView[]; problems: string[] }
+
 declare module 'orca' {
   interface PluginRequests {
     /** Tickets with a local branch and a recent commit; `olderCount` are left out. Git only, no GitLab calls. */
@@ -166,6 +170,9 @@ declare module 'orca' {
     'repo.cancelMerge': { input: { key: string; repo: string; branch: string; into: string }; output: { done: true } }
     'repo.openFile': { input: { repo: string; path: string }; output: { done: true } }
     'repo.openTerminal': { input: { repo: string }; output: { done: true } }
+    /** Comments in Jira that tag the person. `isFresh`: asks Jira even when it was asked a moment ago. */
+    'tags.get': { input: { isFresh: boolean }; output: TagsAnswer }
+    'tags.done': { input: { ids: string[] }; output: { done: true } }
     'ticket.get': { input: { key: string }; output: TicketView }
     'record.save': { input: { key: string; record: TicketRecord }; output: { saved: true } }
   }

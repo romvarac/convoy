@@ -29,6 +29,8 @@ the repo itself and opens it in your editor. For a dev branch, the repo is on th
 These do not run the repo's git hooks. The merge order and ignored repos you set are
 kept in `~/.local/share/convoy/<ticket>.json`.
 
+**Switch all**, **Get latest for all**, **Push all** and **Fetch** are behind the **…** button above the repos.
+
 ## Needs
 
 - Orca 1.4.300 or later, and `git` 2.40 or later
@@ -38,15 +40,17 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.8.3](https://github.com/romvarac/convoy/releases/tag/v0.8.3)
+Current version: [v0.9.0](https://github.com/romvarac/convoy/releases/tag/v0.9.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.3
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.9.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
 in the editor, starts the editor command you set, and opens terminals for its **Terminal** button. So Orca
 first lists that access and prints the same command with `--approve` added. Run that one to install.
+
+Convoy shows a notification only for a new comment in Jira that tags you.
 
 Then fill in Settings → Plugins → Convoy:
 
@@ -82,6 +86,11 @@ Then fill in Settings → Plugins → Convoy:
   **Open MR dev** opens the merge request of the dev branch itself, if it has an open one.
 - **Finished tickets** are left out of the list when `acli` is installed and the ticket page address is that of
   Jira Cloud (`https://….atlassian.net/browse/`). Finished is any status Jira counts as done. Convoy only reads Jira.
+- **Tagged you** lists comments in Jira from the last 14 days that tag you, with the same `acli` and address. One is
+  gone once you comment in that ticket yourself, or press **Done**, until someone tags you again. A tag in a ticket's
+  description is not found. Which ones you were told of is kept in `~/.local/share/convoy/jira-tags.json`, by id only.
+- **New tags** are looked for every 5 minutes while Orca has the panel loaded, and when you change workspace. The ones
+  from before the first look are listed, but not notified.
 - **The ticket list** names a ticket after the words that follow the key in most of its branch names, and has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.
 - **Next** names the first thing to do: finish a merge, fix what needs you, wait for CI, merge to dev, then get the
   MRs merged.
@@ -103,6 +112,7 @@ npm run check    # types, then draws the sample states in src/panel.check.ts
 | `src/rules.ts` | Stage, "Needs you" and "Next" rules. No I/O |
 | `src/resolve.ts`, `src/merge.tsx` | Merges you resolve in your editor, and their card |
 | `src/git.ts`, `src/gitlab.ts`, `src/jira.ts`, `src/record.ts` | Reading repos, merge requests, Jira and ticket files |
+| `src/tags.ts` | Comments in Jira that tag you |
 | `src/git-merge.ts` | Switching, merging and pushing |
 | `src/config.ts`, `src/service.ts`, `src/worker.ts` | Settings, and what the panel can ask for |
 | `src/panel.tsx`, `src/repo.tsx`, `src/for-all.tsx`, `src/parts.tsx` | The panel: ticket, repo card, actions on all repos, small pieces |

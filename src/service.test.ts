@@ -24,7 +24,7 @@ function setup(branches: Record<string, string>, options: { workspaces?: string[
   const calls: string[] = []
   const get = async (path: string) => { calls.push(path); return [] }
   const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', devBranches: new Map([['shared', 'feature/APP-1']]), keys: ticketKeys(['APP']), ticketUrl: options.jira ? 'https://example.atlassian.net/browse/' : 'https://jira.example.com/browse/', editor: 'no-such-editor' }
-  const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, searchJira: options.jira ?? (async () => { throw new Error('Jira was asked') }), now: () => NOW }
+  const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, searchJira: options.jira ?? (async () => { throw new Error('Jira was asked') }), jiraTags: { findTickets: async () => [], whoAmI: async () => 'me', readComments: async () => null }, now: () => NOW }
   const host = mockHost({
     capabilities: ['workspace:read', 'workspace:write', 'terminal:send'],
     results: {

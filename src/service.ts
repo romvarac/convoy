@@ -8,12 +8,13 @@ import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo
 import { ConflictError, getLatest, mergeToDev, pullBranch, pushBranch, switchBranch } from './git-merge'
 import { readDev, readMrs, type Get } from './gitlab'
 import type { Config } from './config'
-import { isJiraAddress, readJiraTickets, type JiraTicket, type SearchJira } from './jira'
+import { isJiraAddress, readJiraTickets, type JiraTicket, type JiraTags, type SearchJira } from './jira'
 import type { TicketKeys } from './keys'
 import { type MergeAnswer, LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
 import { cancelMerge, finishMerge, readMerge, startMerge } from './resolve'
 import { loadRecord, saveRecord } from './record'
 import { buildTicket, STALLED_AFTER_MS } from './rules'
+import { watchTags } from './tags'
 
 export type Deps = {
   /** Read on every request, so a changed setting applies at once. */
@@ -22,6 +23,7 @@ export type Deps = {
   records: string
   getFrom: (host: string) => Get
   searchJira: SearchJira
+  jiraTags: JiraTags
   now: () => number
 }
 
@@ -229,6 +231,13 @@ async function requireMerge(config: Config, { key, repo, branch, into }: { key: 
 }
 
 export function register(orca: OrcaWorkerApi, deps: Deps): void {
+  const tags = watchTags(orca, deps)
+  orca.events.on('workspace.changed', () => tags.onEvent())
+  orca.panels.handle('tags.get', ({ isFresh }) => tags.get(isFresh))
+  orca.panels.handle('tags.done', async ({ ids }) => {
+    await tags.markDone(ids)
+    return DONE
+  })
   orca.panels.handle('tickets.list', () => listTickets(deps))
   orca.panels.handle('ticket.get', ({ key }) => getTicket(deps, key))
   orca.panels.handle('ticket.fetch', ({ key }) => fetchTicket(deps, key))

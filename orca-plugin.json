@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "convoy",
   "name": "Convoy",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "description": "One ticket across all its repos: branches, merge requests, CI, and what to do next.",
   "engines": {
     "orca": ">=1.4.300"
@@ -18,6 +18,11 @@
         "icon": "layers",
         "entry": "src/panel.tsx",
         "ui": "components"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
       }
     ],
     "settings": [
@@ -74,6 +79,9 @@
     },
     {
       "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
     },
     {
       "kind": "settings:own"

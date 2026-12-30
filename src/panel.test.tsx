@@ -1,8 +1,8 @@
 import { settings } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
-import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES, sampleRepo } from './fixture'
+import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES, SAMPLE_TAG, sampleRepo } from './fixture'
 import * as panel from './panel'
-import type { TicketListItem, TicketRecord, TicketView } from './protocol'
+import type { TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
 
 const LIST: TicketListItem[] = [{ key: 'APP-179', name: '', status: null, repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
   { key: 'OPS-33', name: 'sales reports', status: null, repoCount: 1, lastCommitAt: 0, latestRepo: 'reports', stalled: true }]
@@ -18,10 +18,12 @@ const halfMinute = (view: { settled(): Promise<void> }) => {
   return view.settled()
 }
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; doneCount?: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; holdFetch?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView> } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; doneCount?: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; holdFetch?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView>; tags?: () => TagsAnswer } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
+  const tagsAsked: boolean[] = []
+  const doneTags: string[] = []
   const changesAsked: string[] = []
   const acts: [string, object][] = []
   const act = (name: string, input: object) => {
@@ -34,6 +36,8 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
     settings: { reposFolder: '~/code', ticketPrefixes: 'APP, OPS', gitlabHost: 'gitlab.com', releaseBranch: 'main', ...options.settings },
     results: { 'workspace.readContext': context, 'shell.openExternal': { opened: true } },
     requests: {
+      'tags.get': ({ isFresh }) => { tagsAsked.push(isFresh); return options.tags ? options.tags() : { tags: [], problems: [] } },
+      'tags.done': ({ ids }) => { doneTags.push(...ids); return { done: true as const } },
       'tickets.list': () => ({ tickets: LIST, olderCount: 0, doneCount: 0, problems: [], ...options.list }),
       'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
       'ticket.fetch': async ({ key }) => { fetched.push(key); await options.holdFetch; return { problems: options.fetchProblems ?? [] } },
@@ -57,7 +61,15 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
       'record.save': ({ record }) => { saved.push(record); return { saved: true as const } }
     }
   })
-  return { host, asked, saved, fetched, changesAsked, acts, view: mount(panel, { host }) }
+  return { host, tagsAsked, doneTags, asked, saved, fetched, changesAsked, acts, view: mount(panel, { host }) }
+}
+
+type View = Awaited<ReturnType<typeof mount>>
+const MORE = { label: 'Actions for all repos' }
+/** Opens the list of actions, and presses one. */
+async function pressForAll(view: View, text: string): Promise<void> {
+  await view.press(MORE)
+  await view.press({ text })
 }
 
 test('lists tickets when the workspace has none, and opens one', async () => {
@@ -187,7 +199,7 @@ test('fetches on press only, then reads the ticket again', async () => {
   const s = start({ branch: 'feature/APP-179-x' })
   const view = await s.view
   assert.deepEqual(s.fetched, [])
-  await view.press({ text: 'Fetch' })
+  await pressForAll(view, 'Fetch')
   assert.deepEqual(s.fetched, ['APP-179'])
   assert.deepEqual(s.asked, ['APP-179', 'APP-179'])
   await view.unmount()
@@ -195,7 +207,7 @@ test('fetches on press only, then reads the ticket again', async () => {
 test('names the repos that could not be fetched, until the next ticket', async () => {
   const s = start({ branch: 'feature/APP-179-x', fetchProblems: ['web-app: timed out'] })
   const view = await s.view
-  await view.press({ text: 'Fetch' })
+  await pressForAll(view, 'Fetch')
   assert.ok(view.find({ text: 'web-app: timed out' }))
   await view.press({ text: 'All tickets' })
   await view.press({ label: 'OPS-33 · sales reports' })
@@ -529,7 +541,7 @@ const three = () => ({ ...SAMPLE, repos: [sampleRepo('one'), sampleRepo('two'), 
 test('gets the latest in every repo on its ticket branch after a second press, and says how each went', async () => {
   const s = start({ branch: BRANCH, ticket: three, failFor: 'two' })
   const view = await s.view
-  await view.press({ text: 'Get latest for all' })
+  await pressForAll(view, 'Get latest for all')
   assert.deepEqual(s.acts, [])
   assert.ok(view.find({ label: 'Get latest in 2 repos?' }))
   assert.ok(view.find({ text: 'one' }))
@@ -549,12 +561,13 @@ test('gets the latest in every repo on its ticket branch after a second press, a
 test('cancels getting the latest for all, and has nothing to press when no repo is on its branch', async () => {
   const s = start({ branch: BRANCH, ticket: three })
   const view = await s.view
-  await view.press({ text: 'Get latest for all' })
+  await pressForAll(view, 'Get latest for all')
   await view.press({ text: 'Cancel' })
   assert.equal(view.find({ text: 'Update 2 repos' }), null)
   assert.deepEqual(s.acts, [])
   await view.unmount()
   const none = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [three().repos[2]] }) }).view
+  await none.press(MORE)
   assert.equal(none.find({ text: 'Get latest for all' })?.props.disabled, true)
   await none.unmount()
 })
@@ -562,11 +575,11 @@ test('shows which repo is being updated, and lets no other action start', async 
   let release = () => {}
   const s = start({ branch: BRANCH, ticket: three, hold: new Promise<void>((done) => { release = done }) })
   const view = await s.view
-  await view.press({ text: 'Get latest for all' })
+  await pressForAll(view, 'Get latest for all')
   const pressed = view.press({ text: 'Update 2 repos' })
   await tick()
   assert.ok(view.find({ label: 'Updating 1 of 2: one' }))
-  assert.equal(view.find({ text: 'Get latest for all' })?.props.disabled, true)
+  assert.equal(view.find(MORE)?.props.disabled, true)
   release()
   await pressed
   assert.equal(s.acts.length, 2)
@@ -593,7 +606,7 @@ const withPushes = () => {
 test('pushes every ticket branch with something to push after a second press, and says how each went', async () => {
   const s = start({ branch: BRANCH, ticket: withPushes, failFor: 'two' })
   const view = await s.view
-  await view.press({ text: 'Push all' })
+  await pressForAll(view, 'Push all')
   assert.deepEqual(s.acts, [])
   assert.ok(view.find({ label: 'Push 2 repos?' }))
   assert.ok(view.find({ text: 'one: 2 commits' }))
@@ -608,6 +621,7 @@ test('pushes every ticket branch with something to push after a second press, an
 })
 test('has nothing to press for all when nothing is left to push', async () => {
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) }).view
+  await view.press(MORE)
   assert.equal(view.find({ text: 'Push all' })?.props.disabled, true)
   await view.unmount()
 })
@@ -632,7 +646,7 @@ test('offers to resolve a conflict in the editor, for dev and for the latest', a
 })
 test('getting the latest for all counts a conflict as not done', async () => {
   const view = await start({ branch: BRANCH, conflict: true, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) }).view
-  await view.press({ text: 'Get latest for all' })
+  await pressForAll(view, 'Get latest for all')
   await view.press({ text: 'Update 1 repo' })
   assert.ok(view.find({ label: '0 of 1 repo have the latest' }))
   await view.unmount()
@@ -723,7 +737,7 @@ const mixed = () => {
 test('switches every repo to the ticket after a second press, and says how each went', async () => {
   const s = start({ branch: BRANCH, ticket: mixed, failFor: 'two' })
   const view = await s.view
-  await view.press({ text: 'Switch all' })
+  await pressForAll(view, 'Switch all')
   assert.deepEqual(s.acts, [])
   assert.ok(view.find({ label: 'Switch 3 repos to this ticket?' }))
   assert.ok(view.find({ text: 'Left out, as they have uncommitted files or several ticket branches: edited, several' }))
@@ -737,6 +751,7 @@ test('switches every repo to the ticket after a second press, and says how each 
 })
 test('has no repos to switch when all are on the ticket', async () => {
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [sampleRepo('one')] }) }).view
+  await view.press(MORE)
   assert.equal(view.find({ text: 'Switch all' })?.props.disabled, true)
   await view.unmount()
 })
@@ -788,7 +803,7 @@ test('looks for the new pipeline for a while after a push', async () => {
   const view = await s.view
   await halfMinute(view)
   assert.equal(s.asked.length, 1)
-  await view.press({ text: 'Push all' })
+  await pressForAll(view, 'Push all')
   await view.press({ text: 'Push 2 repos' })
   assert.equal(s.asked.length, 2)
   await halfMinute(view)
@@ -830,23 +845,24 @@ test('runs no fetch and other action at the same time', async () => {
   let release = () => {}
   const s = start({ branch: BRANCH, ticket: three, holdFetch: new Promise<void>((done) => { release = done }) })
   const view = await s.view
+  await view.press(MORE)
   const pressed = view.press({ text: 'Fetch' })
   await tick()
-  assert.equal(view.find({ text: 'Fetching…' })?.props.disabled, true)
-  assert.equal(view.find({ text: 'Get latest for all' })?.props.disabled, true)
+  assert.ok(view.find({ label: 'Fetching' }))
+  assert.equal(view.find(MORE)?.props.disabled, true)
   release()
   await pressed
-  assert.equal(view.find({ text: 'Get latest for all' })?.props.disabled, false)
+  assert.equal(view.find(MORE)?.props.disabled, false)
   await view.unmount()
 })
 test('offers no fetch while another action runs', async () => {
   let release = () => {}
   const s = start({ branch: BRANCH, ticket: three, hold: new Promise<void>((done) => { release = done }) })
   const view = await s.view
-  await view.press({ text: 'Get latest for all' })
+  await pressForAll(view, 'Get latest for all')
   const pressed = view.press({ text: 'Update 2 repos' })
   await tick()
-  assert.equal(view.find({ text: 'Fetch' })?.props.disabled, true)
+  assert.equal(view.find(MORE)?.props.disabled, true)
   release()
   await pressed
   await view.unmount()
@@ -864,4 +880,59 @@ test('does not look for a new pipeline when nothing was pushed', async () => {
     assert.equal(s.asked.length, before)
     await view.unmount()
   }
+})
+test('shows who tagged the person, opens the comment, and hides it once done', async () => {
+  const s = start({ tags: () => ({ tags: [SAMPLE_TAG], problems: [] }) })
+  const view = await s.view
+  assert.ok(view.find({ text: 'APP-102 · checkout page' }))
+  assert.ok(view.find({ text: '@Lee can you check the totals?' }))
+  assert.ok(view.find({ text: /^Sam and 1 more ?, / }))
+  await view.press({ text: 'Open comment' })
+  assert.deepEqual(s.host.callsOf('shell.openExternal'), [{ url: SAMPLE_TAG.url }])
+  await view.press({ text: 'Done' })
+  assert.deepEqual(s.doneTags, ['12', '11'])
+  assert.equal(view.find({ text: 'Tagged you' }), null)
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('says on a ticket that there are tags, and why some could not be read', async () => {
+  const view = await start({ branch: BRANCH, tags: () => ({ tags: [SAMPLE_TAG], problems: ['APP-7: timed out'] }) }).view
+  assert.equal(view.find({ text: 'Tagged you' }), null)
+  await view.press({ text: 'All tickets · tagged you in 1' })
+  assert.ok(view.find({ text: 'Tagged you' }))
+  assert.ok(view.find({ text: 'APP-7: timed out' }))
+  await view.unmount()
+})
+test('asks Jira again when Refresh is pressed, and not on every tick', async () => {
+  const s = start({ branch: BRANCH })
+  const view = await s.view
+  await halfMinute(view)
+  assert.deepEqual(s.tagsAsked, [false])
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(s.tagsAsked, [false, true])
+  await view.unmount()
+})
+test('keeps the actions for all repos in a list until it is opened, coloured where there is something to do', async () => {
+  const view = await start({ branch: BRANCH, ticket: mixed }).view
+  assert.equal(view.find({ text: 'Fetch' }), null)
+  await view.press(MORE)
+  const looks = ['Switch all', 'Get latest for all', 'Push all', 'Fetch'].map((text) => view.find({ text })?.props)
+  assert.deepEqual(looks.map((props) => [props?.tone, props?.disabled]), [['warning', false], ['success', false], [undefined, true], ['accent', false]])
+  assert.ok(view.find({ text: '3 repos on another branch' }))
+  assert.ok(view.find({ text: 'Nothing to push' }))
+  await view.press(MORE)
+  assert.equal(view.find({ text: 'Fetch' }), null)
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('closes the list once an action is chosen, or another ticket opened', async () => {
+  const view = await start({ branch: BRANCH, ticket: mixed }).view
+  await pressForAll(view, 'Switch all')
+  assert.ok(view.find({ label: 'Switch 3 repos to this ticket?' }))
+  assert.equal(view.find({ text: 'Fetch' }), null)
+  await view.press(MORE)
+  await view.press({ text: 'All tickets' })
+  await view.press({ label: 'OPS-33 · sales reports' })
+  assert.equal(view.find({ text: 'Fetch' }), null)
+  await view.unmount()
 })

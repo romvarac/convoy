@@ -4,13 +4,13 @@ import {
 } from 'orca'
 import type { SettingProblem } from './config'
 import { isCiRunning, stageTone } from './describe'
-import { ForAll, planLatest, planPush, planSwitch } from './for-all'
+import { ActionList, ForAll } from './for-all'
 import { Chip, Panelled, Problems, SectionTitle, STAGE_NAMES } from './parts'
 import { LISTED_WEEKS, type NeedView, type TicketView, type WaitView } from './protocol'
 import { Repo } from './repo'
 import {
-  bulkPlan, bulkResults, failure, fetchProblems, fetchRepos, isActing, isFetching, isLoading, list, load, missing, open,
-  orderDraft, restart, saveOrder, saveRecord, selected, ticket
+  failure, fetchProblems, finishTags, isActing, isFetching, isLoading, list, load, loadTags, missing, open,
+  orderDraft, restart, saveOrder, saveRecord, selected, showsActions, tags, ticket
 } from './state'
 
 export { setup } from './state'
@@ -62,6 +62,30 @@ function TicketList() {
         ))}
       </List>
       {leftOut.map((text) => <Text key={text} size="xs" muted>{text}</Text>)}
+    </Stack>
+  )
+}
+
+function Tags() {
+  const { tags: items, problems } = read(tags)
+  if (items.length === 0 && problems.length === 0) return null
+  return (
+    <Stack gap="sm">
+      <Problems items={problems} title="Some tags in Jira were not read" />
+      {items.length > 0 ? <SectionTitle text="Tagged you" count={items.length} tone="warning" /> : null}
+      {items.map(({ key, title, author, at, text, url, ids }) => (
+        <Panelled key={key} tone="warning">
+          <Stack gap="xs">
+            <Text weight="medium">{`${key} · ${title}`}</Text>
+            <Text size="xs" muted>{author}{ids.length > 1 ? ` and ${ids.length - 1} more` : ''}, <RelativeTime at={at} /></Text>
+            <Text size="xs">{text}</Text>
+            <Row gap="sm">
+              <Button size="sm" variant="outline" onPress={() => shell.openExternal(url)}>Open comment</Button>
+              <Button size="sm" variant="ghost" onPress={() => finishTags(ids)}>Done</Button>
+            </Row>
+          </Stack>
+        </Panelled>
+      ))}
     </Stack>
   )
 }
@@ -137,9 +161,6 @@ function EditRecord({ view }: { view: TicketView }) {
 
 function Ticket({ view }: { view: TicketView }) {
   const { counts, lastWork, url } = view
-  const isBusyFetching = read(isFetching)
-  const [switches, latest, pushes] = [planSwitch(view), planLatest(view), planPush(view)]
-  const ask = (plan: typeof switches | typeof latest | typeof pushes) => { set(bulkResults, null); set(bulkPlan, plan) }
   const nextTone: Tone = view.needs.length > 0 || view.stage === null || view.repos.some(({ merge }) => merge) ? 'warning' : stageTone(view.stage)
   return (
     <Stack gap="lg">
@@ -187,15 +208,13 @@ function Ticket({ view }: { view: TicketView }) {
             <Heading level={3}>Repos</Heading>
             <Text size="xs" tone={view.rightBranch === counts.total ? 'success' : 'warning'}>{`${view.rightBranch} of ${counts.total} on this ticket`}</Text>
           </Stack>
-          <Box direction="row" gap="sm" wrap justify="end">
-            <Button size="sm" variant="outline" disabled={read(isActing) || switches.targets.length === 0} onPress={() => ask(switches)}>Switch all</Button>
-            <Button size="sm" variant="outline" disabled={read(isActing) || latest.targets.length === 0} onPress={() => ask(latest)}>Get latest for all</Button>
-            <Button size="sm" variant="outline" disabled={read(isActing) || pushes.targets.length === 0} onPress={() => ask(pushes)}>Push all</Button>
-            <Button size="sm" variant="outline" disabled={isBusyFetching || read(isActing)} onPress={() => fetchRepos(view.key)}>
-              {isBusyFetching ? 'Fetching…' : 'Fetch'}
-            </Button>
-          </Box>
+          <Row gap="sm">
+            {read(isFetching) ? <Spinner label="Fetching" /> : null}
+            <IconButton icon="more" label="Actions for all repos" variant="outline" size="sm" disabled={read(isActing)}
+              onPress={() => set(showsActions, !read(showsActions))} />
+          </Row>
         </Row>
+        {read(showsActions) && !read(isActing) ? <ActionList view={view} /> : null}
         <ForAll ticketKey={view.key} />
         {view.repos.map((repo) => <Repo key={repo.name} repo={repo} now={view.readAt} ticketKey={view.key} />)}
       </Stack>
@@ -205,22 +224,26 @@ function Ticket({ view }: { view: TicketView }) {
   )
 }
 
+const refreshAll = () => Promise.all([load(), loadTags(true)])
+
 export default function Panel() {
   const key = read(selected)
   const view = read(ticket)
   const error = read(failure)
   const problems = read(missing)
   const isBusy = read(isLoading)
+  const tagCount = read(tags).tags.length
   const isEmpty = key === null ? read(list) === null : view === null
   return (
     <Stack gap="md">
       <Row justify="between">
-        {key === null ? <Heading level={2}>Tickets</Heading> : <Button size="sm" variant="ghost" onPress={() => open(null)}>All tickets</Button>}
-        <IconButton icon="refresh" label="Refresh" variant="ghost" size="sm" disabled={isBusy} onPress={() => (problems.length > 0 ? restart() : load())} />
+        {key === null ? <Heading level={2}>Tickets</Heading> : <Button size="sm" variant="ghost" onPress={() => open(null)}>{tagCount > 0 ? `All tickets · tagged you in ${tagCount}` : 'All tickets'}</Button>}
+        <IconButton icon="refresh" label="Refresh" variant="ghost" size="sm" disabled={isBusy} onPress={() => (problems.length > 0 ? restart() : refreshAll())} />
       </Row>
       {problems.length > 0 ? <Setup problems={problems} /> : null}
       {error ? <Callout tone="danger" title="Something went wrong">{error}</Callout> : null}
       {isBusy && isEmpty ? <Box padding="md"><Spinner label={key === null ? 'Reading branches' : `Reading ${key}`} /></Box> : null}
+      {key === null && problems.length === 0 ? <Tags /> : null}
       {key === null ? <TicketList /> : view ? <Ticket view={view} /> : null}
     </Stack>
   )

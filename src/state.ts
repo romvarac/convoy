@@ -4,7 +4,7 @@ import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { isCiRunning } from './describe'
 import { ticketKeys } from './keys'
 import { resetMergeStep } from './merge'
-import type { BranchChanges, MergeAnswer, MergeView, TicketListItem, TicketRecord, TicketView } from './protocol'
+import type { BranchChanges, MergeAnswer, MergeView, TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
 const REQUEST_TIMEOUT_MS = 90_000
@@ -13,11 +13,15 @@ const FETCH_TIMEOUT_MS = 120_000
 const REFRESH_MS = 30_000
 // GitLab takes some seconds to make the pipeline of a push.
 const NEW_CI_MS = 3 * 60_000
+const TAGS_EVERY_MS = 5 * 60_000
 
 /** The open ticket; null shows the list. */
 export const selected = atom<string | null>(null)
 export const ticket = atom<TicketView | null>(null)
 export const list = atom<{ tickets: TicketListItem[]; olderCount: number; doneCount: number; problems: string[] } | null>(null)
+/** Comments in Jira that tag the person. */
+export const tags = atom<TagsAnswer>({ tags: [], problems: [] })
+const tagsAskedAt = atom(0)
 export const isLoading = atom(false)
 export const isFetching = atom(false)
 export const fetchProblems = atom<string[]>([])
@@ -35,6 +39,8 @@ export const devToConfirm = atom<string | null>(null)
 type Conflict = { branch: string; dev: string | null }
 export const conflictFound = atom<(Conflict & { message: string }) | null>(null)
 export const showsAllDev = atom(false)
+/** The list of actions for every repo is open. */
+export const showsActions = atom(false)
 /** An action or a fetch is changing a repo, so no other may start. */
 export const isActing = atom(false)
 export type BulkKind = 'switch' | 'latest' | 'push'
@@ -78,6 +84,26 @@ export async function load(isQuiet = false): Promise<void> {
   } finally {
     if (mine === latestLoad) set(isLoading, false)
   }
+}
+
+/** Apart from the tickets, as Jira takes some seconds. */
+export async function loadTags(isFresh: boolean): Promise<void> {
+  set(tagsAskedAt, Date.now())
+  try {
+    set(tags, await plugin.request('tags.get', { isFresh }, { timeoutMs: REQUEST_TIMEOUT_MS }))
+  } catch (error) {
+    set(tags, { ...read(tags), problems: [(error as Error).message] })
+  }
+}
+
+export async function finishTags(ids: string[]): Promise<void> {
+  try {
+    await plugin.request('tags.done', { ids })
+  } catch (error) {
+    return set(failure, (error as Error).message)
+  }
+  const { tags: shown, problems } = read(tags)
+  set(tags, { tags: shown.filter((tag) => !tag.ids.some((id) => ids.includes(id))), problems })
 }
 
 function showRepo(name: string | null): void {
@@ -190,6 +216,7 @@ export function open(key: string | null): Promise<void> {
   set(bulkPlan, null)
   set(bulkResults, null)
   set(ciExpectedUntil, 0)
+  set(showsActions, false)
   showRepo(null)
   set(orderDraft, null)
   return load()
@@ -220,6 +247,7 @@ async function start(): Promise<void> {
   set(missing, problems)
   if (problems.length > 0) return showSetup()
   keys = parseConfig(values, '').keys
+  void loadTags(false)
   if (read(selected) !== null) return load()
   followedKey = null
   const context = await host.call('workspace.readContext')
@@ -240,7 +268,11 @@ function refresh(): void {
 }
 
 export function setup(ctx: PanelContext): void {
-  const timer = setInterval(() => { if (read(ctx.visible)) refresh() }, REFRESH_MS)
+  const timer = setInterval(() => {
+    if (read(ctx.visible)) refresh()
+    // Also when it cannot be seen, as the worker then tells what is new.
+    if (read(missing).length === 0 && Date.now() - read(tagsAskedAt) >= TAGS_EVERY_MS) void loadTags(false)
+  }, REFRESH_MS)
   ctx.signal.addEventListener('abort', () => clearInterval(timer))
   void restart()
   ctx.subscriptions.push(settings.onDidChange(() => void restart()))

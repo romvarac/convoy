@@ -1,5 +1,5 @@
 // Sample answers for the panel's tests and for `orca plugin check`.
-import type { BranchChanges, RepoView, TicketRecord, TicketView } from './protocol'
+import type { BranchChanges, RepoView, TagView, TicketRecord, TicketView } from './protocol'
 
 export const NOW = Date.UTC(2026, 11, 29, 4)
 const HOUR = 3_600_000
@@ -28,6 +28,11 @@ export const SAMPLE: TicketView = {
   ],
   lastWork: { repo: 'web-app', at: NOW - HOUR, subject: 'feat: add checkout page' },
   record: EMPTY_RECORD, problems: [], readAt: NOW
+}
+
+export const SAMPLE_TAG: TagView = {
+  key: 'APP-102', title: 'checkout page', author: 'Sam', at: NOW - HOUR, text: '@Lee can you check the totals?',
+  url: 'https://example.atlassian.net/browse/APP-102?focusedCommentId=12', ids: ['12', '11']
 }
 
 export const SAMPLE_CHANGES: BranchChanges = {

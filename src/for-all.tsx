@@ -1,12 +1,14 @@
 // Actions on every repo of a ticket: a list to confirm, then one repo after the other.
-import { Button, Callout, plugin, read, Row, set, Spinner, Stack, Text } from 'orca'
+import { Button, Callout, plugin, read, Row, set, Spinner, Stack, Text, type Tone } from 'orca'
 import { describePush, describeUnpushed, isElsewhere, shortBranch } from './describe'
-import { countRepos } from './parts'
+import { countRepos, Panelled } from './parts'
 import type { MergeAnswer, RepoView, TicketView } from './protocol'
 import {
-  bulkPlan, bulkProgress, bulkResults, changeOptions, expectCi, isActing, load, selected, type BulkKind, type BulkResults,
+  bulkPlan, bulkProgress, bulkResults, changeOptions, expectCi, fetchRepos, isActing, load, selected, showsActions, type BulkKind, type BulkResults,
   type BulkTarget
 } from './state'
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
 const BULK = {
   switch: {
@@ -91,6 +93,34 @@ export function planPush(view: TicketView) {
     targets: pushes.filter(({ canPush }) => canPush).map(({ repo, name, sync }): BulkTarget => ({ repo, branch: name, detail: describeUnpushed(sync) })),
     leftOut: pushes.filter(({ canPush, sync }) => !canPush && (sync.kind === 'fetch-needed' || sync.kind === 'counts' && sync.ahead > 0)).map(({ repo }) => repo)
   }
+}
+
+/** What can be done in every repo of the ticket. Only what has something to do is coloured. */
+export function ActionList({ view }: { view: TicketView }) {
+  const choose = (action: () => void) => () => { set(showsActions, false); action() }
+  const ask = (plan: ReturnType<typeof planSwitch | typeof planLatest | typeof planPush>) => choose(() => { set(bulkResults, null); set(bulkPlan, plan) })
+  const [switches, latest, pushes] = [planSwitch(view), planLatest(view), planPush(view)]
+  const items: { text: string; tone: Tone; hint: string; isOff?: boolean; onPress: () => void }[] = [
+    { text: 'Switch all', tone: 'warning', isOff: switches.targets.length === 0, onPress: ask(switches),
+      hint: switches.targets.length === 0 ? 'Nothing to switch' : `${countRepos(switches.targets.length)} on another branch` },
+    { text: 'Get latest for all', tone: 'success', isOff: latest.targets.length === 0, onPress: ask(latest),
+      hint: latest.targets.length === 0 ? 'No repo is on this ticket' : `Merges the release branch in ${countRepos(latest.targets.length)}` },
+    { text: 'Push all', tone: 'success', isOff: pushes.targets.length === 0, onPress: ask(pushes),
+      hint: pushes.targets.length === 0 ? 'Nothing to push' : `${plural(pushes.targets.length, 'branch', 'branches')} to push` },
+    { text: 'Fetch', tone: 'accent', onPress: choose(() => void fetchRepos(view.key)), hint: 'Reads what is new on GitLab' }
+  ]
+  return (
+    <Panelled>
+      <Stack gap="sm">
+        {items.map(({ text, tone, hint, isOff = false, onPress }) => (
+          <Row key={text} justify="between">
+            <Button size="sm" variant={isOff ? 'outline' : 'solid'} tone={isOff ? undefined : tone} disabled={isOff} onPress={onPress}>{text}</Button>
+            <Text size="xs" muted>{hint}</Text>
+          </Row>
+        ))}
+      </Stack>
+    </Panelled>
+  )
 }
 
 export function ForAll({ ticketKey }: { ticketKey: string }) {
