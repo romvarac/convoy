@@ -82,15 +82,33 @@ export async function requireLatest(path: string, branch: string, releaseBranch:
   return requireOrigin(path, releaseBranch)
 }
 
-/** Merges the release branch, as GitLab has it, into the checked-out branch. Says what it did. */
+/**
+ * Moves the person's own release branch to `latest`, as they may start work from it. Says what it did, and
+ * never fails: the ticket branch does not need it.
+ */
+export async function updateLocal(path: string, releaseBranch: string, latest: string): Promise<string> {
+  const local = (await readRefs(path, LOCAL)).find(({ name }) => name === releaseBranch)
+  if (!local || local.sha === latest) return ''
+  const own = await countNew(path, latest, local.sha)
+  if (own > 0) return ` Your local ${releaseBranch} has ${commits(own)} of its own, so it was left as it is.`
+  try {
+    // Unlike `update-ref`, refuses a branch that is checked out in another worktree.
+    await run('git', ['branch', '--quiet', '--force', '--no-track', releaseBranch, latest], path)
+  } catch (error) {
+    return ` Your local ${releaseBranch} was left as it is: ${(error as Error).message}`
+  }
+  return ` Your local ${releaseBranch} is up to date too.`
+}
+
+/** Merges the release branch, as GitLab has it, into the checked-out branch, and updates the local one. Says what it did. */
 export async function getLatest(path: string, branch: string, releaseBranch: string): Promise<string> {
   const latest = await requireLatest(path, branch, releaseBranch)
   const count = await countNew(path, 'HEAD', latest)
-  if (count === 0) return `Already has the latest ${releaseBranch}.`
+  if (count === 0) return `Already has the latest ${releaseBranch}.${await updateLocal(path, releaseBranch, latest)}`
   // On the side first: `git merge` would stop halfway at a conflict, and keeps ignored files only when moving forward.
   const head = (await run('git', ['rev-parse', 'HEAD'], path)).trim()
   await moveForward(path, await mergeCommits(path, head, latest, releaseBranch, `Merge branch '${releaseBranch}' into ${branch}`))
-  return `Merged ${commits(count)} from ${releaseBranch}. Not pushed yet.`
+  return `Merged ${commits(count)} from ${releaseBranch}. Not pushed yet.${await updateLocal(path, releaseBranch, latest)}`
 }
 
 /** A repo can name other addresses to push to than the one it fetches from. */

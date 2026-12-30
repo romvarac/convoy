@@ -12,6 +12,7 @@ Convoy changes a repo, or GitLab, only when you press one of these:
   have, or when it would overwrite a file that is uncommitted or ignored by git.
 - **Get latest** fetches, then merges the release branch into the checked-out ticket branch. It pushes
   nothing, and refuses when the repo has uncommitted files or the branch is behind GitLab.
+  Your local release branch is updated too, unless it has commits of its own.
   **Get latest for all** does this in every repo that has the ticket branch checked out, after you confirm.
 - **Push** sends your ticket branch to GitLab. It never forces, and refuses when GitLab has commits you do not.
   **Push all** does this for every branch of the ticket with something to push, after you confirm.
@@ -37,10 +38,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.8.2](https://github.com/romvarac/convoy/releases/tag/v0.8.2)
+Current version: [v0.8.3](https://github.com/romvarac/convoy/releases/tag/v0.8.3)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.2
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.8.3
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files

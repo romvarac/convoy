@@ -5,7 +5,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { run, ToolError } from './exec'
 import { commits, countNew, currentBranchOf, fetchOrigin, LOCAL, ORIGIN, readRefs, readStatus, requireSafeSettings } from './git'
-import { CHANGE_TIMEOUT_MS, KEEP_IGNORED, mergeCommits, mergeTree, moveForward, push, requireLatest, requireOneAddress, requireOrigin, requirePushed, switchBranch } from './git-merge'
+import { CHANGE_TIMEOUT_MS, KEEP_IGNORED, mergeCommits, mergeTree, moveForward, push, requireLatest, requireOneAddress, requireOrigin, requirePushed, switchBranch, updateLocal } from './git-merge'
 import type { MergeView } from './protocol'
 import type { GitRepo } from './rules'
 
@@ -140,7 +140,7 @@ export async function finishMerge(path: string, merge: MergeView): Promise<strin
   await requireSafeSettings(path, 'finished')
   if (!isToDev(merge)) {
     await commitMerge(path, merge)
-    return `Merged ${from}. Not pushed yet.`
+    return `Merged ${from}. Not pushed yet.${await updateLocal(path, from, await requireOrigin(path, from))}`
   }
   await requireOneAddress(path)
   await fetchOrigin(path)

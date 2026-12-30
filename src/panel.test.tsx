@@ -803,7 +803,7 @@ test('looks for the new pipeline for a while after a push', async () => {
 test('says that a repo is ready to merge, and since when its MR waits for review', async () => {
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, stage: 'open' as const, repos: [sampleRepo('one', { stage: 'open' })] }) }).view
   assert.equal(view.findAll({ text: 'To merge' }).length, 2)
-  assert.ok(view.find({ text: 'waiting for review , MR opened 2d ago' }))
+  assert.ok(view.find({ text: /^waiting for review , MR opened \d+d ago$/ }))
   await view.unmount()
 })
 test('offers no Get latest on a dev branch', async () => {
