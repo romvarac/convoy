@@ -695,6 +695,8 @@ test('borders a repo in the colour of what is most urgent in it', async () => {
   const running = sampleRepo('running', { branches: [{ ...branch, mrs: [{ ...branch.mrs[0], ci: 'running' }] }] })
   const repos = [failing, running, sampleRepo('fine'), sampleRepo('done', { stage: 'merged' }), { ...failing, name: 'hidden', ignored: true }]
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, needs: [], waiting: [], repos }) }).view
+  await view.press({ text: 'Merged (1)' })
+  await view.press({ text: 'Ignored (1)' })
   // Finders give only the innermost box, which is a label inside the card.
   const cardsIn = (node: ReturnType<typeof view.tree>): unknown[] => typeof node === 'string' || node === null ? []
     : [...(node.props?.background === 'card' ? [node.props.border] : []), ...(node.children ?? []).flatMap(cardsIn)]
@@ -1088,5 +1090,34 @@ test('shows a ticket by its name, and its status only when that says more than t
   assert.ok(view.find({ text: 'Ready to Test', type: 'Text' }))
   assert.equal(view.findAll({ text: /^in review$/i, type: 'Text' }).length, 0)
   assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+const staged = () => ({ ...SAMPLE, needs: [], waiting: [], repos: [sampleRepo('new', { stage: 'code' }), sampleRepo('one', { stage: 'open' }), sampleRepo('two', { stage: 'open' }),
+  sampleRepo('old', { stage: 'merged' }), sampleRepo('skipped', { stage: 'code', ignored: true })] })
+const reposIn = (view: View) => view.findAll({ text: /^(new|one|two|old|skipped)( \(ignored\))?$/, type: 'Button' }).map(({ text }) => text)
+test('splits the repos into a section per stage, with those that need nothing folded', async () => {
+  const view = await start({ branch: BRANCH, ticket: staged }).view
+  assert.deepEqual(view.findAll({ text: /\(\d\)$/, type: 'Button' }).map(({ text }) => text), ['Code (1)', 'To merge (2)', 'Merged (1)', 'Ignored (1)'])
+  assert.deepEqual(reposIn(view), ['new', 'one', 'two'])
+  await view.press({ text: 'To merge (2)' })
+  await view.press({ text: 'Merged (1)' })
+  assert.deepEqual(reposIn(view), ['new', 'old'])
+  await view.press({ text: 'To merge (2)' })
+  assert.deepEqual(reposIn(view), ['new', 'one', 'two', 'old'])
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
+  await view.unmount()
+})
+test('keeps an open repo in sight when its section is folded', async () => {
+  const view = await start({ branch: BRANCH, ticket: staged }).view
+  await view.press({ text: 'two', type: 'Button' })
+  await view.press({ text: 'To merge (2)' })
+  assert.deepEqual(reposIn(view), ['new', 'two'])
+  await view.unmount()
+})
+test('shows the repos of the only section, even when they are merged', async () => {
+  const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, needs: [], repos: [sampleRepo('old', { stage: 'merged' })] }) }).view
+  assert.deepEqual(reposIn(view), ['old'])
+  await view.press({ text: 'Merged (1)' })
+  assert.deepEqual(reposIn(view), [])
   await view.unmount()
 })

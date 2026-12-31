@@ -42,10 +42,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.11.1](https://github.com/romvarac/convoy/releases/tag/v0.11.1)
+Current version: [v0.12.0](https://github.com/romvarac/convoy/releases/tag/v0.12.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.11.1
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.12.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -70,7 +70,7 @@ Then fill in Settings → Plugins → Convoy:
 
 - **Stage** is that of the least advanced repo: Code (no MR, or only a draft), CI, To merge, Merged.
   "To merge" says nothing about review or testing.
-- **Repos** are listed by stage, the least advanced first, and ignored ones last.
+- **Repos** are in a section per stage, the least advanced first. Merged and ignored ones are folded at first.
 - **Manual CI** does not hold a repo back. Failed, cancelled or skipped CI needs you.
 - **Pull and push counts** are from your last fetch. "Fetch needed" means GitLab has a commit your clone
   does not; press **Fetch**.
@@ -122,5 +122,5 @@ npm run check    # types, then draws the sample states in src/panel.check.ts
 | `src/tags.ts` | Comments in Jira that tag you |
 | `src/git-merge.ts` | Switching, merging and pushing |
 | `src/config.ts`, `src/service.ts`, `src/worker.ts` | Settings, and what the panel can ask for |
-| `src/panel.tsx`, `src/repo.tsx`, `src/for-all.tsx`, `src/parts.tsx` | The panel: ticket, repo card, actions on all repos, small pieces |
+| `src/panel.tsx`, `src/repo-list.tsx`, `src/repo.tsx`, `src/for-all.tsx`, `src/parts.tsx` | The panel: ticket, repo card, actions on all repos, small pieces |
 | `src/state.ts`, `src/describe.ts` | What the panel shows and starts, and its words and colours |

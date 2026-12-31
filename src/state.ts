@@ -45,6 +45,8 @@ export const showsAllDev = atom(false)
 /** What needed the person when its repo was opened right below it. `index` is its place, for once it is done. */
 export const needShown = atom<{ repo: string; text: string; url: string | null; index: number } | null>(null)
 export const isRepoListOpen = atom(true)
+/** Sections of that list the person opened or folded; the others are as they start. */
+export const sectionsOpen = atom<Record<string, boolean>>({})
 /** The list of actions for every repo is open. */
 export const showsActions = atom(false)
 /** An action or a fetch is changing a repo, so no other may start. */

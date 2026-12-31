@@ -8,9 +8,10 @@ import { ActionList, ForAll } from './for-all'
 import { Chip, countRepos, Panelled, Problems, SectionTitle, STAGE_NAMES } from './parts'
 import { type AssignedTicket, LISTED_WEEKS, type NeedView, type RepoView, type TicketListItem, type TicketStatus, type TicketView, type WaitView } from './protocol'
 import { hasLocalBranch, Repo } from './repo'
+import { RepoList, shownAbove } from './repo-list'
 import {
   failure, fetchProblems, finishTags, hideNeed, isActing, isFetching, isLoading, isRepoListOpen, list, load, loadTags, missing,
-  missedFailures, needShown, open, openRepo, orderDraft, restart, saveOrder, saveRecord, selected, showNeed, showsActions, showsDone, tags, ticket
+  missedFailures, needShown, open, orderDraft, restart, saveOrder, saveRecord, selected, showNeed, showsActions, showsDone, tags, ticket
 } from './state'
 
 export { setup } from './state'
@@ -178,9 +179,6 @@ function Need({ need, index, repo, isShown, children }: { need: NeedView; index:
   )
 }
 
-/** The repo that was opened from "Needs you". */
-const shownAbove = (view: TicketView) => view.repos.find(({ name }) => name === read(needShown)?.repo)
-
 function Needs({ view }: { view: TicketView }) {
   const { needs } = view
   const shown = read(needShown)
@@ -197,19 +195,6 @@ function Needs({ view }: { view: TicketView }) {
       {needs.length > 0 ? <SectionTitle text="Needs you" count={needs.length} tone={needs.some((need) => need.isBroken) ? 'danger' : 'warning'} /> : null}
       {shown && card && !same ? [...items.slice(0, shown.index), card, ...items.slice(shown.index)] : items}
     </Stack>
-  )
-}
-
-/** Folded, it still has the open repo, as that shows how an action went. */
-function RepoList({ view }: { view: TicketView }) {
-  const above = shownAbove(view)
-  const repos = read(isRepoListOpen) ? view.repos : view.repos.filter((repo) => repo.name === read(openRepo) && repo !== above)
-  return (
-    <>
-      {repos.map((repo, index) => repo === above
-        ? <Text key={index} size="xs" muted>{`${repo.name} is shown above`}</Text>
-        : <Repo key={index} repo={repo} now={view.readAt} ticketKey={view.key} />)}
-    </>
   )
 }
 
