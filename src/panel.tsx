@@ -3,9 +3,9 @@ import {
   read, RelativeTime, Row, set, shell, Spinner, Stack, Text, Textarea, type OrcaNode, type Tone
 } from 'orca'
 import type { SettingProblem } from './config'
-import { GROUPS, groupOf, isCiRunning, stageTone } from './describe'
+import { GROUPS, groupOf, isCiRunning, nameParts, stageTone } from './describe'
 import { ActionList, ForAll } from './for-all'
-import { Chip, Panelled, Problems, SectionTitle, STAGE_NAMES } from './parts'
+import { Chip, countRepos, Panelled, Problems, SectionTitle, STAGE_NAMES } from './parts'
 import { type AssignedTicket, LISTED_WEEKS, type NeedView, type RepoView, type TicketListItem, type TicketStatus, type TicketView, type WaitView } from './protocol'
 import { hasLocalBranch, Repo } from './repo'
 import {
@@ -29,30 +29,44 @@ function Setup({ problems }: { problems: SettingProblem[] }) {
   )
 }
 
-const nameOf = ({ key, name }: { key: string; name: string }) => name ? `${key} · ${name}` : key
+type Item = { key: string; name: string; status: TicketStatus | null }
 
-function StatusChip({ status }: { status: TicketStatus }) {
-  return <Chip tone={GROUPS[groupOf(status)].tone}>{status.name}</Chip>
+/** One ticket. Its status is left out where it only repeats the title of the group. */
+function TicketItem({ item, where, at, isStalled = false, onPress }: { item: Item; where: string; at: number | null; isStalled?: boolean; onPress: () => unknown }) {
+  const { area, name } = nameParts(item.name)
+  const { title, tone } = GROUPS[groupOf(item.status)]
+  const { status } = item
+  const chip = status && status.name.toLowerCase() !== title.toLowerCase() ? <Chip tone={tone}>{status.name}</Chip> : isStalled ? <Chip tone="warning">stalled</Chip> : null
+  return (
+    <ListItem onPress={onPress}>
+      <Stack gap="xs">
+        <Row justify="between">
+          <Text size="xs" muted weight="medium">{item.key}</Text>
+          {at === null ? null : <Text size="xs" muted><RelativeTime at={at} format="short" /></Text>}
+        </Row>
+        {name ? <Text weight="semibold">{name}</Text> : null}
+        <Row justify="between">
+          <Text size="xs" muted>{area ? `${area} · ${where}` : where}</Text>
+          {chip}
+        </Row>
+      </Stack>
+    </ListItem>
+  )
 }
 
-function TicketItems({ label, tickets, assigned = [] }: { label: string; tickets: TicketListItem[]; assigned?: AssignedTicket[] }) {
+function TicketItems({ label, tone, tickets, assigned = [] }: { label: string; tone?: Tone; tickets: TicketListItem[]; assigned?: AssignedTicket[] }) {
   return (
-    <List label={label}>
-      {tickets.map((item) => (
-        <ListItem key={item.key} title={nameOf(item)} onPress={() => open(item.key)}
-          description={`${item.repoCount} ${item.repoCount === 1 ? 'repo' : 'repos'} · ${item.latestRepo}`}>
-          <Row gap="xs">
-            <Text size="xs" muted><RelativeTime at={item.lastCommitAt} format="short" /></Text>
-            {item.status ? <StatusChip status={item.status} /> : item.stalled ? <Chip tone="warning">stalled</Chip> : null}
-          </Row>
-        </ListItem>
-      ))}
-      {assigned.map((item) => (
-        <ListItem key={item.key} title={nameOf(item)} description="No branch yet · opens in Jira" onPress={() => shell.openExternal(item.url)}>
-          <StatusChip status={item.status} />
-        </ListItem>
-      ))}
-    </List>
+    <Panelled tone={tone}>
+      <List label={label}>
+        {tickets.map((item) => (
+          <TicketItem key={item.key} item={item} where={countRepos(item.repoCount)} at={item.lastCommitAt}
+            isStalled={item.status === null && item.stalled} onPress={() => open(item.key)} />
+        ))}
+        {assigned.map((item) => (
+          <TicketItem key={item.key} item={item} where="No branch yet, opens in Jira" at={null} onPress={() => shell.openExternal(item.url)} />
+        ))}
+      </List>
+    </Panelled>
   )
 }
 
@@ -80,7 +94,7 @@ function TicketList() {
     ...GROUPS[group], tickets: tickets.filter(({ status }) => groupOf(status) === group), assigned: assigned.filter(({ status }) => groupOf(status) === group)
   })).filter((group) => group.tickets.length + group.assigned.length > 0)
   return (
-    <Stack gap="md">
+    <Stack gap="lg">
       <Problems items={value.problems} />
       {!isEmpty ? null : done.length > 0 || older
         ? <EmptyState title={done.length > 0 ? 'No open tickets' : 'No recent tickets'} description={older ?? undefined} />
@@ -88,7 +102,7 @@ function TicketList() {
       {isSorted ? groups.map((group) => (
         <Stack key={group.title} gap="sm">
           <SectionTitle text={group.title} count={group.tickets.length + group.assigned.length} tone={group.tone} />
-          <TicketItems label={group.title} tickets={group.tickets} assigned={group.assigned} />
+          <TicketItems label={group.title} tone={group.tone === 'neutral' ? undefined : group.tone} tickets={group.tickets} assigned={group.assigned} />
         </Stack>
       )) : isEmpty ? null : <TicketItems label="Tickets" tickets={tickets} />}
       {done.length > 0 ? <DoneTickets tickets={done} /> : null}

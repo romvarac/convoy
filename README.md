@@ -42,10 +42,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.10.0](https://github.com/romvarac/convoy/releases/tag/v0.10.0)
+Current version: [v0.11.0](https://github.com/romvarac/convoy/releases/tag/v0.11.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.10.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.11.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -88,7 +88,8 @@ Then fill in Settings → Plugins → Convoy:
   **Open MR dev** opens the merge request of the dev branch itself, if it has an open one.
 - **The groups of the ticket list** are Jira's statuses, when `acli` is installed and the ticket page address is that of
   Jira Cloud (`https://….atlassian.net/browse/`). What Jira counts as to do or done goes there; of the rest, a status
-  that names a review, test, QA or UAT is "In review", and any other "In progress". Convoy only reads Jira.
+  with "review" in its name is "In review", and any other, such as "Ready to Test", is "In progress". A ticket shows its
+  own status where that says more than the group. Convoy only reads Jira.
 - **"No branch yet"** is a ticket assigned to you, not finished, with one of your ticket prefixes and no branch in your
   repos. It opens in Jira.
 - **Tagged you** lists comments in Jira from the last 14 days that tag you, with the same `acli` and address. One is

@@ -65,6 +65,8 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
 }
 
 type View = Awaited<ReturnType<typeof mount>>
+/** A ticket in the list. */
+const itemOf = (key: string) => ({ type: 'ListItem', text: new RegExp(`^${key}\\b`) })
 const MORE = { label: 'Actions for all repos' }
 /** Opens the list of actions, and presses one. */
 async function pressForAll(view: View, text: string): Promise<void> {
@@ -75,9 +77,9 @@ async function pressForAll(view: View, text: string): Promise<void> {
 test('lists tickets when the workspace has none, and opens one', async () => {
   const s = start({ branch: 'master' })
   const view = await s.view
-  assert.ok(view.find({ label: 'OPS-33 · sales reports' }))
+  assert.ok(view.find(itemOf('OPS-33')))
   assert.deepEqual(s.asked, [])
-  await view.press({ label: 'APP-179' })
+  await view.press(itemOf('APP-179'))
   assert.deepEqual(s.asked, ['APP-179'])
   assert.ok(view.find({ text: 'Fix 1 item below' }))
   assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
@@ -95,7 +97,7 @@ test('follows the workspace to another ticket but not on every workspace event',
   const context = (branch: string) => ({ context: { workspaceId: 'w', branch, displayName: 'w', terminals: [] } })
   await view.press({ text: 'All tickets' })
   await view.emit('workspace.changed', context('feature/APP-102-long'))
-  assert.ok(view.find({ label: 'OPS-33 · sales reports' }), 'stays on the list the person chose')
+  assert.ok(view.find(itemOf('OPS-33')), 'stays on the list the person chose')
   await view.emit('workspace.changed', context('feature/APP-179-x'))
   assert.deepEqual(s.asked, ['APP-102', 'APP-179'])
   await view.unmount()
@@ -147,11 +149,11 @@ test('a slow answer for a ticket the person left is dropped', async () => {
   const s = start({ ticket: (key) => key === 'APP-179' ? new Promise((done) => { finishSlow = done }) : { ...SAMPLE, key } })
   const view = await s.view
   // Not awaited: an act resolves only once every answer is in, and this one is held back.
-  const acts = [view.press({ label: 'APP-179' })]
+  const acts = [view.press(itemOf('APP-179'))]
   await tick()
   acts.push(view.press({ text: 'All tickets' }))
   await tick()
-  acts.push(view.press({ label: 'OPS-33 · sales reports' }))
+  acts.push(view.press(itemOf('OPS-33')))
   await tick()
   finishSlow({ ...SAMPLE, next: 'stale answer' })
   await Promise.all(acts)
@@ -210,7 +212,7 @@ test('names the repos that could not be fetched, until the next ticket', async (
   await pressForAll(view, 'Fetch')
   assert.ok(view.find({ text: 'web-app: timed out' }))
   await view.press({ text: 'All tickets' })
-  await view.press({ label: 'OPS-33 · sales reports' })
+  await view.press(itemOf('OPS-33'))
   assert.equal(view.find({ text: 'web-app: timed out' }), null)
   await view.unmount()
 })
@@ -236,7 +238,7 @@ test('reads the open ticket again when a setting changes, and stays on it', asyn
   const s = start({ branch: 'feature/APP-179-x' })
   const view = await s.view
   await view.press({ text: 'All tickets' })
-  await view.press({ label: 'OPS-33 · sales reports' })
+  await view.press(itemOf('OPS-33'))
   await settings.set('releaseBranch', 'develop')
   await view.settled()
   assert.deepEqual(s.asked, ['APP-179', 'OPS-33', 'OPS-33'])
@@ -711,10 +713,10 @@ test('points to the editor while conflicts are left, and to finishing after that
 })
 test('shows the Jira status of a ticket in place of the guess that it stalled', async () => {
   const [, old] = LIST
-  const tickets = [{ ...old, status: { name: 'In Review', stage: 'started' as const } }, { ...old, key: 'OPS-34', status: { name: 'To Do', stage: 'new' as const } }]
+  const tickets = [{ ...old, status: { name: 'Code Review', stage: 'started' as const } }, { ...old, key: 'OPS-34', status: { name: 'Planned', stage: 'new' as const } }]
   const view = await start({ branch: 'master', list: { tickets } }).view
-  assert.equal(view.find({ text: 'In Review', type: 'Text' })?.props.tone, 'accent')
-  assert.ok(view.find({ text: 'To Do', type: 'Text' }))
+  assert.equal(view.find({ text: 'Code Review', type: 'Text' })?.props.tone, 'accent')
+  assert.ok(view.find({ text: 'Planned', type: 'Text' }))
   assert.equal(view.find({ text: 'stalled' }), null)
   await view.unmount()
 })
@@ -722,13 +724,13 @@ const statusOf = (name: string, stage: 'new' | 'started' | 'done') => ({ name, s
 test('sorts tickets into groups by their Jira status', async () => {
   const [item] = LIST
   const tickets = [{ ...item, key: 'APP-1', status: statusOf('Ready to Test', 'started') }, { ...item, key: 'APP-2', status: statusOf('In Progress', 'started') },
-    { ...item, key: 'APP-3', status: null }, { ...item, key: 'APP-4', status: statusOf('To Do', 'new') }]
+    { ...item, key: 'APP-3', status: null }, { ...item, key: 'APP-4', status: statusOf('To Do', 'new') }, { ...item, key: 'APP-5', status: statusOf('In Review', 'started') }]
   const assigned = [{ key: 'APP-9', name: 'export report', status: statusOf('Todo', 'new'), url: 'https://example.atlassian.net/browse/APP-9' }]
   const s = start({ branch: 'master', list: { tickets, assigned } })
   const view = await s.view
-  const groups = view.findAll({ type: 'List' }).map((list) => [list.props.label, view.findAll({ type: 'ListItem' }).filter(({ path }) => path.startsWith(list.path)).map(({ props }) => props.title)])
-  assert.deepEqual(groups, [['To do', ['APP-4', 'APP-9 · export report']], ['In progress', ['APP-2']], ['In review', ['APP-1']], ['No status', ['APP-3']]])
-  await view.press({ label: 'APP-9 · export report' })
+  const groups = view.findAll({ type: 'List' }).map((list) => [list.props.label, view.findAll({ type: 'ListItem' }).filter(({ path }) => path.startsWith(list.path)).map(({ text }) => text.split(' ')[0])])
+  assert.deepEqual(groups, [['To do', ['APP-4', 'APP-9']], ['In progress', ['APP-1', 'APP-2']], ['In review', ['APP-5']], ['No status', ['APP-3']]])
+  await view.press(itemOf('APP-9'))
   assert.deepEqual([s.host.callsOf('shell.openExternal'), s.asked], [[{ url: 'https://example.atlassian.net/browse/APP-9' }], []])
   assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
   await view.unmount()
@@ -737,9 +739,9 @@ test('keeps finished tickets folded, and opens one from there', async () => {
   const done = [{ ...LIST[0], key: 'APP-5', status: statusOf('Live', 'done') }]
   const s = start({ branch: 'master', list: { tickets: [], done } })
   const view = await s.view
-  assert.equal(view.find({ label: 'APP-5' }), null)
+  assert.equal(view.find(itemOf('APP-5')), null)
   await view.press({ text: 'Done (1)' })
-  await view.press({ label: 'APP-5' })
+  await view.press(itemOf('APP-5'))
   assert.deepEqual(s.asked, ['APP-5'])
   await view.unmount()
 })
@@ -833,7 +835,7 @@ test('looks for the new pipeline for a while after a push', async () => {
   assert.equal(s.asked.length, 3)
   // Another ticket was not pushed.
   await view.press({ text: 'All tickets' })
-  await view.press({ label: 'OPS-33 · sales reports' })
+  await view.press(itemOf('OPS-33'))
   await halfMinute(view)
   assert.equal(s.asked.length, 4)
   await view.unmount()
@@ -955,7 +957,7 @@ test('closes the list once an action is chosen, or another ticket opened', async
   assert.equal(view.find({ text: 'Fetch' }), null)
   await view.press(MORE)
   await view.press({ text: 'All tickets' })
-  await view.press({ label: 'OPS-33 · sales reports' })
+  await view.press(itemOf('OPS-33'))
   assert.equal(view.find({ text: 'Fetch' }), null)
   await view.unmount()
 })
@@ -1073,5 +1075,18 @@ test('says that a merge stopped at a conflict when the repo was closed meanwhile
 test('says what failed on the list too, when the ticket was left meanwhile', async () => {
   const view = await leaving({ failFor: 'one' }, { text: 'All tickets' })
   assert.ok(view.find({ text: 'APP-179 one: not merged: main conflicts in a.go' }))
+  await view.unmount()
+})
+test('shows a ticket by its name, and its status only when that says more than the group', async () => {
+  const [item] = LIST
+  const tickets = [{ ...item, key: 'APP-1', name: '[Shop App] Pay by card - part 2', status: statusOf('In Review', 'started') }, { ...item, key: 'APP-2', name: 'adhoc cost', status: statusOf('Ready to Test', 'started') },
+    { ...item, key: 'APP-3', status: statusOf('IN REVIEW', 'started') }]
+  const view = await start({ branch: 'master', list: { tickets } }).view
+  assert.ok(view.find({ text: 'Pay by card - part 2', type: 'Text' }))
+  assert.ok(view.find({ text: 'Shop App · 10 repos', type: 'Text' }))
+  assert.ok(view.find({ text: 'Adhoc cost', type: 'Text' }))
+  assert.ok(view.find({ text: 'Ready to Test', type: 'Text' }))
+  assert.equal(view.findAll({ text: /^in review$/i, type: 'Text' }).length, 0)
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
   await view.unmount()
 })

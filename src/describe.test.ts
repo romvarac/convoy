@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { branchFacts, describeCheckout, devFact, groupOf, isCiRunning, pipelineFact, stageTone, worstTone, type Fact } from './describe'
+import { branchFacts, describeCheckout, devFact, groupOf, isCiRunning, nameParts, pipelineFact, stageTone, worstTone, type Fact } from './describe'
 import { NOW, sampleRepo } from './fixture'
 
 const describeBranch = (...input: Parameters<typeof branchFacts>) => branchFacts(...input).map(({ text }) => text).join(' · ')
@@ -101,6 +101,12 @@ test('says where an MR goes when that is not the release branch, and expects non
 test('puts a ticket under what its Jira status means', () => {
   const started = (name: string) => groupOf({ name, stage: 'started' })
   assert.deepEqual([groupOf({ name: 'Ready for review', stage: 'new' }), groupOf({ name: 'Live', stage: 'done' }), groupOf(null)], ['todo', 'done', 'none'])
-  assert.deepEqual(['In Review', 'Ready to Test', 'Testing', 'QA', 'UAT', 'Code review'].map(started), Array(6).fill('review'))
-  assert.deepEqual(['In Progress', 'Get latest', 'Blocked'].map(started), Array(3).fill('progress'))
+  assert.deepEqual(['In Review', 'Code review'].map(started), Array(2).fill('review'))
+  assert.deepEqual(['In Progress', 'Ready to Test', 'Testing', 'Blocked'].map(started), Array(4).fill('progress'))
+})
+test('splits the part in brackets off the name of a ticket', () => {
+  assert.deepEqual(nameParts('[Shop App] Pay by card'), { area: 'Shop App', name: 'Pay by card' })
+  assert.deepEqual(nameParts('[web/api] [Admin] list'), { area: 'web/api', name: '[Admin] list' })
+  assert.deepEqual(nameParts('checkout page'), { area: null, name: 'Checkout page' })
+  assert.deepEqual([nameParts('[only]'), nameParts('')], [{ area: null, name: '[only]' }, { area: null, name: '' }])
 })

@@ -47,8 +47,15 @@ export const GROUPS: Record<Group, { title: string; tone: Tone }> = {
   done: { title: 'Done', tone: 'success' },
   none: { title: 'No status', tone: 'neutral' }
 }
-/** Jira itself only tells new, started and done apart, so for review and testing the name decides. */
-const REVIEW_NAME = /review|\btest|\b(qa|uat)\b/i
+/** Teams put the part of the product first, as in "[Shop App] Pay by card". */
+export function nameParts(text: string): { area: string | null; name: string } {
+  const [, area = null, name = text] = /^\[([^\]]+)\]\s*(\S.*)$/.exec(text) ?? []
+  // Names from branches are in small letters.
+  return { area, name: name.charAt(0).toUpperCase() + name.slice(1) }
+}
+
+/** Jira itself only tells new, started and done apart, so for review the name decides. */
+const REVIEW_NAME = /review/i
 
 export function groupOf(status: TicketStatus | null): Group {
   if (status === null) return 'none'
