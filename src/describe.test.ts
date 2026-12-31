@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { branchFacts, describeCheckout, devFact, isCiRunning, pipelineFact, stageTone, worstTone, type Fact } from './describe'
+import { branchFacts, describeCheckout, devFact, groupOf, isCiRunning, pipelineFact, stageTone, worstTone, type Fact } from './describe'
 import { NOW, sampleRepo } from './fixture'
 
 const describeBranch = (...input: Parameters<typeof branchFacts>) => branchFacts(...input).map(({ text }) => text).join(' · ')
@@ -97,4 +97,10 @@ test('says where an MR goes when that is not the release branch, and expects non
   const [branch] = sampleRepo('x').branches
   assert.equal(branchFacts({ ...branch, mrs: [{ ...branch.mrs[0], into: 'develop' }] }, NOW)[0].text, '!12 into develop')
   assert.deepEqual(branchFacts({ ...branch, isDev: true, mrs: [] }, NOW), [])
+})
+test('puts a ticket under what its Jira status means', () => {
+  const started = (name: string) => groupOf({ name, stage: 'started' })
+  assert.deepEqual([groupOf({ name: 'Ready for review', stage: 'new' }), groupOf({ name: 'Live', stage: 'done' }), groupOf(null)], ['todo', 'done', 'none'])
+  assert.deepEqual(['In Review', 'Ready to Test', 'Testing', 'QA', 'UAT', 'Code review'].map(started), Array(6).fill('review'))
+  assert.deepEqual(['In Progress', 'Get latest', 'Blocked'].map(started), Array(3).fill('progress'))
 })

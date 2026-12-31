@@ -3,14 +3,14 @@ import {
   read, RelativeTime, Row, set, shell, Spinner, Stack, Text, Textarea, type OrcaNode, type Tone
 } from 'orca'
 import type { SettingProblem } from './config'
-import { isCiRunning, stageTone } from './describe'
+import { GROUPS, groupOf, isCiRunning, stageTone } from './describe'
 import { ActionList, ForAll } from './for-all'
 import { Chip, Panelled, Problems, SectionTitle, STAGE_NAMES } from './parts'
-import { LISTED_WEEKS, type NeedView, type RepoView, type TicketView, type WaitView } from './protocol'
+import { type AssignedTicket, LISTED_WEEKS, type NeedView, type RepoView, type TicketListItem, type TicketStatus, type TicketView, type WaitView } from './protocol'
 import { hasLocalBranch, Repo } from './repo'
 import {
   failure, fetchProblems, finishTags, hideNeed, isActing, isFetching, isLoading, isRepoListOpen, list, load, loadTags, missing,
-  missedFailures, needShown, open, openRepo, orderDraft, restart, saveOrder, saveRecord, selected, showNeed, showsActions, tags, ticket
+  missedFailures, needShown, open, openRepo, orderDraft, restart, saveOrder, saveRecord, selected, showNeed, showsActions, showsDone, tags, ticket
 } from './state'
 
 export { setup } from './state'
@@ -29,39 +29,70 @@ function Setup({ problems }: { problems: SettingProblem[] }) {
   )
 }
 
+const nameOf = ({ key, name }: { key: string; name: string }) => name ? `${key} · ${name}` : key
+
+function StatusChip({ status }: { status: TicketStatus }) {
+  return <Chip tone={GROUPS[groupOf(status)].tone}>{status.name}</Chip>
+}
+
+function TicketItems({ label, tickets, assigned = [] }: { label: string; tickets: TicketListItem[]; assigned?: AssignedTicket[] }) {
+  return (
+    <List label={label}>
+      {tickets.map((item) => (
+        <ListItem key={item.key} title={nameOf(item)} onPress={() => open(item.key)}
+          description={`${item.repoCount} ${item.repoCount === 1 ? 'repo' : 'repos'} · ${item.latestRepo}`}>
+          <Row gap="xs">
+            <Text size="xs" muted><RelativeTime at={item.lastCommitAt} format="short" /></Text>
+            {item.status ? <StatusChip status={item.status} /> : item.stalled ? <Chip tone="warning">stalled</Chip> : null}
+          </Row>
+        </ListItem>
+      ))}
+      {assigned.map((item) => (
+        <ListItem key={item.key} title={nameOf(item)} description="No branch yet · opens in Jira" onPress={() => shell.openExternal(item.url)}>
+          <StatusChip status={item.status} />
+        </ListItem>
+      ))}
+    </List>
+  )
+}
+
+function DoneTickets({ tickets }: { tickets: TicketListItem[] }) {
+  const isOpen = read(showsDone)
+  return (
+    <Stack gap="sm">
+      <Row><Button size="sm" variant="ghost" icon={isOpen ? 'collapse' : 'expand'} onPress={() => set(showsDone, !isOpen)}>{`Done (${tickets.length})`}</Button></Row>
+      {isOpen ? <TicketItems label="Done" tickets={tickets} /> : null}
+    </Stack>
+  )
+}
+
+const OPEN_GROUPS = ['todo', 'progress', 'review', 'none'] as const
+
 function TicketList() {
   const value = read(list)
   if (!value) return null
-  const { olderCount, doneCount } = value
-  const older = `${olderCount} older ${olderCount === 1 ? 'ticket' : 'tickets'}, with no commit in ${LISTED_WEEKS} weeks, ${olderCount === 1 ? 'is' : 'are'} not shown.`
-  const done = `${doneCount} ${doneCount === 1 ? 'ticket is' : 'tickets are'} finished in Jira and not shown.`
-  const leftOut = [...(doneCount > 0 ? [done] : []), ...(olderCount > 0 ? [older] : [])]
-  if (value.tickets.length === 0) {
-    return (
-      <Stack>
-        <Problems items={value.problems} />
-        {leftOut.length > 0
-          ? <EmptyState title={doneCount > 0 ? 'No open tickets' : 'No recent tickets'} description={leftOut.join(' ')} />
-          : <EmptyState title="No ticket branches" description="No local branch name has one of your ticket prefixes." />}
-      </Stack>
-    )
-  }
+  const { tickets, assigned, done, olderCount } = value
+  const older = olderCount === 0 ? null
+    : `${olderCount} older ${olderCount === 1 ? 'ticket' : 'tickets'}, with no commit in ${LISTED_WEEKS} weeks, ${olderCount === 1 ? 'is' : 'are'} not shown.`
+  const isEmpty = tickets.length + assigned.length === 0
+  const isSorted = assigned.length > 0 || tickets.some(({ status }) => status !== null)
+  const groups = OPEN_GROUPS.map((group) => ({
+    ...GROUPS[group], tickets: tickets.filter(({ status }) => groupOf(status) === group), assigned: assigned.filter(({ status }) => groupOf(status) === group)
+  })).filter((group) => group.tickets.length + group.assigned.length > 0)
   return (
-    <Stack gap="sm">
+    <Stack gap="md">
       <Problems items={value.problems} />
-      <List label="Tickets">
-        {value.tickets.map((item) => (
-          <ListItem key={item.key} title={item.name ? `${item.key} · ${item.name}` : item.key} onPress={() => open(item.key)}
-            description={`${item.repoCount} ${item.repoCount === 1 ? 'repo' : 'repos'} · ${item.latestRepo}`}>
-            <Row gap="xs">
-              <Text size="xs" muted><RelativeTime at={item.lastCommitAt} format="short" /></Text>
-              {item.status ? <Chip tone={item.status.stage === 'started' ? 'warning' : 'neutral'}>{item.status.name}</Chip>
-                : item.stalled ? <Chip tone="warning">stalled</Chip> : null}
-            </Row>
-          </ListItem>
-        ))}
-      </List>
-      {leftOut.map((text) => <Text key={text} size="xs" muted>{text}</Text>)}
+      {!isEmpty ? null : done.length > 0 || older
+        ? <EmptyState title={done.length > 0 ? 'No open tickets' : 'No recent tickets'} description={older ?? undefined} />
+        : <EmptyState title="No ticket branches" description="No local branch name has one of your ticket prefixes." />}
+      {isSorted ? groups.map((group) => (
+        <Stack key={group.title} gap="sm">
+          <SectionTitle text={group.title} count={group.tickets.length + group.assigned.length} tone={group.tone} />
+          <TicketItems label={group.title} tickets={group.tickets} assigned={group.assigned} />
+        </Stack>
+      )) : isEmpty ? null : <TicketItems label="Tickets" tickets={tickets} />}
+      {done.length > 0 ? <DoneTickets tickets={done} /> : null}
+      {older && !isEmpty ? <Text size="xs" muted>{older}</Text> : null}
     </Stack>
   )
 }

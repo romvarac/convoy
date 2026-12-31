@@ -2,7 +2,7 @@ import { settings } from 'orca'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { EMPTY_RECORD, NOW, SAMPLE, SAMPLE_CHANGES, SAMPLE_TAG, sampleRepo } from './fixture'
 import * as panel from './panel'
-import type { TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
+import type { AssignedTicket, TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
 
 const LIST: TicketListItem[] = [{ key: 'APP-179', name: '', status: null, repoCount: 10, lastCommitAt: NOW, latestRepo: 'web-app', stalled: false },
   { key: 'OPS-33', name: 'sales reports', status: null, repoCount: 1, lastCommitAt: 0, latestRepo: 'reports', stalled: true }]
@@ -18,7 +18,7 @@ const halfMinute = (view: { settled(): Promise<void> }) => {
   return view.settled()
 }
 
-function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; doneCount?: number }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; holdFetch?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView>; tags?: () => TagsAnswer } = {}) {
+function start(options: { branch?: string; settings?: Record<string, string>; fetchProblems?: string[]; list?: { tickets?: typeof LIST; olderCount?: number; done?: typeof LIST; assigned?: AssignedTicket[] }; changesError?: string; actError?: string; failFor?: string; conflict?: boolean; hold?: Promise<void>; holdFetch?: Promise<void>; ticket?: (key: string) => TicketView | Promise<TicketView>; tags?: () => TagsAnswer } = {}) {
   const asked: string[] = []
   const saved: TicketRecord[] = []
   const fetched: string[] = []
@@ -38,7 +38,7 @@ function start(options: { branch?: string; settings?: Record<string, string>; fe
     requests: {
       'tags.get': ({ isFresh }) => { tagsAsked.push(isFresh); return options.tags ? options.tags() : { tags: [], problems: [] } },
       'tags.done': ({ ids }) => { doneTags.push(...ids); return { done: true as const } },
-      'tickets.list': () => ({ tickets: LIST, olderCount: 0, doneCount: 0, problems: [], ...options.list }),
+      'tickets.list': () => ({ tickets: LIST, olderCount: 0, done: [], assigned: [], problems: [], ...options.list }),
       'ticket.get': ({ key }) => { asked.push(key); return options.ticket ? options.ticket(key) : { ...SAMPLE, key, record: saved.at(-1) ?? SAMPLE.record } },
       'ticket.fetch': async ({ key }) => { fetched.push(key); await options.holdFetch; return { problems: options.fetchProblems ?? [] } },
       'repo.changes': ({ repo }) => {
@@ -713,18 +713,41 @@ test('shows the Jira status of a ticket in place of the guess that it stalled', 
   const [, old] = LIST
   const tickets = [{ ...old, status: { name: 'In Review', stage: 'started' as const } }, { ...old, key: 'OPS-34', status: { name: 'To Do', stage: 'new' as const } }]
   const view = await start({ branch: 'master', list: { tickets } }).view
-  assert.equal(view.find({ text: 'In Review', type: 'Text' })?.props.tone, 'warning')
+  assert.equal(view.find({ text: 'In Review', type: 'Text' })?.props.tone, 'accent')
   assert.ok(view.find({ text: 'To Do', type: 'Text' }))
   assert.equal(view.find({ text: 'stalled' }), null)
   await view.unmount()
 })
-test('says how many finished tickets the list leaves out', async () => {
-  const view = await start({ branch: 'master', list: { doneCount: 6 } }).view
-  assert.ok(view.find({ text: '6 tickets are finished in Jira and not shown.' }))
+const statusOf = (name: string, stage: 'new' | 'started' | 'done') => ({ name, stage })
+test('sorts tickets into groups by their Jira status', async () => {
+  const [item] = LIST
+  const tickets = [{ ...item, key: 'APP-1', status: statusOf('Ready to Test', 'started') }, { ...item, key: 'APP-2', status: statusOf('In Progress', 'started') },
+    { ...item, key: 'APP-3', status: null }, { ...item, key: 'APP-4', status: statusOf('To Do', 'new') }]
+  const assigned = [{ key: 'APP-9', name: 'export report', status: statusOf('Todo', 'new'), url: 'https://example.atlassian.net/browse/APP-9' }]
+  const s = start({ branch: 'master', list: { tickets, assigned } })
+  const view = await s.view
+  const groups = view.findAll({ type: 'List' }).map((list) => [list.props.label, view.findAll({ type: 'ListItem' }).filter(({ path }) => path.startsWith(list.path)).map(({ props }) => props.title)])
+  assert.deepEqual(groups, [['To do', ['APP-4', 'APP-9 · export report']], ['In progress', ['APP-2']], ['In review', ['APP-1']], ['No status', ['APP-3']]])
+  await view.press({ label: 'APP-9 · export report' })
+  assert.deepEqual([s.host.callsOf('shell.openExternal'), s.asked], [[{ url: 'https://example.atlassian.net/browse/APP-9' }], []])
+  assert.deepEqual([...view.errors, ...view.warnings, ...view.refusals], [])
   await view.unmount()
-  const none = await start({ branch: 'master', list: { tickets: [], doneCount: 1 } }).view
-  assert.ok(none.find({ label: 'No open tickets' }) ?? none.find({ text: /No open tickets/ }))
-  await none.unmount()
+})
+test('keeps finished tickets folded, and opens one from there', async () => {
+  const done = [{ ...LIST[0], key: 'APP-5', status: statusOf('Live', 'done') }]
+  const s = start({ branch: 'master', list: { tickets: [], done } })
+  const view = await s.view
+  assert.equal(view.find({ label: 'APP-5' }), null)
+  await view.press({ text: 'Done (1)' })
+  await view.press({ label: 'APP-5' })
+  assert.deepEqual(s.asked, ['APP-5'])
+  await view.unmount()
+})
+test('shows one plain list when no status is known', async () => {
+  const view = await start({ branch: 'master' }).view
+  assert.deepEqual(view.findAll({ type: 'List' }).map(({ props }) => props.label), ['Tickets'])
+  assert.equal(view.find({ text: 'No status' }), null)
+  await view.unmount()
 })
 const mixed = () => {
   const away = { currentBranch: 'main', checkout: 'other-branch' as const }

@@ -2,7 +2,7 @@
 // broken, and neutral asks for nothing. `accent` is only for a stage: some themes make it the loudest of all.
 // The words say it all, so no colour is needed to understand them.
 import type { Tone } from 'orca'
-import type { BranchView, DevMerge, MrView, RepoView, Stage, Sync } from './protocol'
+import type { BranchView, DevMerge, MrView, RepoView, Stage, Sync, TicketStatus } from './protocol'
 
 export type Fact = { text: string; tone?: Tone }
 
@@ -37,6 +37,23 @@ export const shortBranch = (name: string) => name.slice(name.lastIndexOf('/') + 
 export function stageTone(stage: Stage | null): Tone {
   if (stage === null) return 'neutral'
   return stage === 'merged' ? 'success' : stage === 'open' ? 'accent' : 'warning'
+}
+
+export type Group = 'todo' | 'progress' | 'review' | 'done' | 'none'
+export const GROUPS: Record<Group, { title: string; tone: Tone }> = {
+  todo: { title: 'To do', tone: 'neutral' },
+  progress: { title: 'In progress', tone: 'warning' },
+  review: { title: 'In review', tone: 'accent' },
+  done: { title: 'Done', tone: 'success' },
+  none: { title: 'No status', tone: 'neutral' }
+}
+/** Jira itself only tells new, started and done apart, so for review and testing the name decides. */
+const REVIEW_NAME = /review|\btest|\b(qa|uat)\b/i
+
+export function groupOf(status: TicketStatus | null): Group {
+  if (status === null) return 'none'
+  if (status.stage !== 'started') return status.stage === 'new' ? 'todo' : 'done'
+  return REVIEW_NAME.test(status.name) ? 'review' : 'progress'
 }
 
 /** The colour of the most urgent fact; none when nothing is broken or left to do. */

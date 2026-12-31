@@ -42,10 +42,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.9.2](https://github.com/romvarac/convoy/releases/tag/v0.9.2)
+Current version: [v0.10.0](https://github.com/romvarac/convoy/releases/tag/v0.10.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.9.2
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.10.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -86,8 +86,11 @@ Then fill in Settings → Plugins → Convoy:
   fetch. Merging the release branch in counts as one commit.
 - **"dev CI passed"** is about the newest commit on that dev branch, whoever pushed it.
   **Open MR dev** opens the merge request of the dev branch itself, if it has an open one.
-- **Finished tickets** are left out of the list when `acli` is installed and the ticket page address is that of
-  Jira Cloud (`https://….atlassian.net/browse/`). Finished is any status Jira counts as done. Convoy only reads Jira.
+- **The groups of the ticket list** are Jira's statuses, when `acli` is installed and the ticket page address is that of
+  Jira Cloud (`https://….atlassian.net/browse/`). What Jira counts as to do or done goes there; of the rest, a status
+  that names a review, test, QA or UAT is "In review", and any other "In progress". Convoy only reads Jira.
+- **"No branch yet"** is a ticket assigned to you, not finished, with one of your ticket prefixes and no branch in your
+  repos. It opens in Jira.
 - **Tagged you** lists comments in Jira from the last 14 days that tag you, with the same `acli` and address. One is
   gone once you comment in that ticket yourself, or press **Done**, until someone tags you again. A tag in a ticket's
   description is not found. Which ones you were told of is kept in `~/.local/share/convoy/jira-tags.json`, by id only.

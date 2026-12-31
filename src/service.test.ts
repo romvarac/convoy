@@ -10,7 +10,7 @@ import { ticketKeys } from './keys'
 import { register } from './service'
 
 const NOW = Date.parse('2026-12-29T04:00:00Z')
-function setup(branches: Record<string, string>, options: { workspaces?: string[]; jira?: (keys: string[]) => Promise<unknown> } = {}) {
+function setup(branches: Record<string, string>, options: { workspaces?: string[]; jira?: (keys: string[]) => Promise<unknown>; assigned?: () => Promise<unknown>; now?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'convoy-svc-'))
   for (const [name, branch] of Object.entries(branches)) {
     const path = join(root, 'code', name)
@@ -24,7 +24,7 @@ function setup(branches: Record<string, string>, options: { workspaces?: string[
   const calls: string[] = []
   const get = async (path: string) => { calls.push(path); return [] }
   const config = { root: join(root, 'code'), host: 'gitlab.example.com', releaseBranch: 'master', devBranches: new Map([['shared', 'feature/APP-1']]), keys: ticketKeys(['APP']), ticketUrl: options.jira ? 'https://example.atlassian.net/browse/' : 'https://jira.example.com/browse/', editor: 'no-such-editor' }
-  const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, searchJira: options.jira ?? (async () => { throw new Error('Jira was asked') }), jiraTags: { findTickets: async () => [], whoAmI: async () => 'me', readComments: async () => null }, now: () => NOW }
+  const deps = { loadConfig: async () => config, records: join(root, 'records'), getFrom: () => get, searchJira: options.jira ?? (async () => { throw new Error('Jira was asked') }), assignedInJira: options.assigned ?? (async () => options.jira ? [] : Promise.reject(new Error('Jira was asked'))), jiraTags: { findTickets: async () => [], whoAmI: async () => 'me', readComments: async () => null }, now: () => options.now ?? NOW }
   const host = mockHost({
     capabilities: ['workspace:read', 'workspace:write', 'terminal:send'],
     results: {
@@ -43,7 +43,7 @@ function setup(branches: Record<string, string>, options: { workspaces?: string[
 test('lists tickets newest first without calling GitLab', async () => {
   const { calls, start } = setup({ a: 'feature/APP-1', b: 'feature/APP-1-y', c: 'master' })
   const answer = await (await start()).request('tickets.list')
-  assert.deepEqual(answer, { problems: [], olderCount: 0, doneCount: 0, tickets: [{ key: 'APP-1', name: 'y', status: null, repoCount: 2, latestRepo: 'a', stalled: false, lastCommitAt: Date.parse('2026-12-29T03:00:00Z') }] })
+  assert.deepEqual(answer, { problems: [], olderCount: 0, done: [], assigned: [], tickets: [{ key: 'APP-1', name: 'y', status: null, repoCount: 2, latestRepo: 'a', stalled: false, lastCommitAt: Date.parse('2026-12-29T03:00:00Z') }] })
   assert.deepEqual(calls, [])
 })
 test('answers one ticket from git and GitLab', async () => {
@@ -219,18 +219,30 @@ test('says so when the merge started but the editor did not open', async () => {
   assert.equal(message, 'The merge has started, but no-such-editor was not found. Set "Editor command" for Convoy in Settings.')
 })
 const inJira = (key: string, name: string, category: string) => ({ key, fields: { summary: `Title of ${key}`, status: { name, statusCategory: { key: category } } } })
-test('leaves out tickets that are finished in Jira, and names those whose branch does not', async () => {
+test('tells finished tickets apart, and names those whose branch does not', async () => {
   const s = setup({ a: 'feature/APP-1', b: 'feature/APP-2-cart', c: 'feature/APP-3', d: 'feature/APP-4' },
     { jira: async () => [inJira('APP-1', 'In Review', 'indeterminate'), inJira('APP-2', 'To Do', 'new'), inJira('APP-3', 'Live', 'done')] })
-  const { tickets, doneCount, problems } = await (await s.start()).request('tickets.list')
+  const { tickets, done, assigned, problems } = await (await s.start()).request('tickets.list')
   assert.deepEqual(Object.fromEntries(tickets.map(({ key, name, status }) => [key, [name, status?.name]])),
     { 'APP-1': ['Title of APP-1', 'In Review'], 'APP-2': ['cart', 'To Do'], 'APP-4': ['', undefined] })
-  assert.deepEqual([doneCount, problems], [1, []])
+  assert.deepEqual([done.map(({ key }) => key), assigned, problems], [['APP-3'], [], []])
+})
+test('adds tickets assigned to the person that have no branch here', async () => {
+  const s = setup({ a: 'feature/APP-1' }, { jira: async () => [inJira('APP-1', 'In Review', 'indeterminate')],
+    assigned: async () => [inJira('APP-9', 'To Do', 'new'), inJira('APP-1', 'In Review', 'indeterminate'), inJira('OTHER-5', 'To Do', 'new')] })
+  const { tickets, assigned } = await (await s.start()).request('tickets.list')
+  assert.deepEqual(tickets.map(({ key }) => key), ['APP-1'])
+  assert.deepEqual(assigned, [{ key: 'APP-9', name: 'Title of APP-9', status: { name: 'To Do', stage: 'new' }, url: 'https://example.atlassian.net/browse/APP-9' }])
+})
+test('does not say that a ticket has no branch when its branch is only too old to be listed', async () => {
+  const s = setup({ a: 'feature/APP-1' }, { jira: async () => [], assigned: async () => [inJira('APP-1', 'To Do', 'new')], now: NOW + 50 * 24 * 3_600_000 })
+  const { tickets, assigned, olderCount } = await (await s.start()).request('tickets.list')
+  assert.deepEqual([tickets, assigned, olderCount], [[], [], 1])
 })
 test('lists every ticket when Jira cannot be read, and says why', async () => {
   const s = setup({ a: 'feature/APP-1' }, { jira: async () => { throw new Error('unauthorized') } })
-  const { tickets, doneCount, problems } = await (await s.start()).request('tickets.list')
-  assert.deepEqual([tickets.map(({ key }) => key), doneCount, problems], [['APP-1'], 0, ['Jira: unauthorized. Finished tickets are listed too']])
+  const { tickets, done, problems } = await (await s.start()).request('tickets.list')
+  assert.deepEqual([tickets.map(({ key }) => key), done, problems], [['APP-1'], [], ['Jira: unauthorized. So tickets are not sorted by status, and finished ones are listed too']])
 })
 test('works without the Jira tool, which is optional', async () => {
   const s = setup({ a: 'feature/APP-1' }, { jira: async () => { throw new ToolError('acli was not found', 'ENOENT', '', new Error()) } })

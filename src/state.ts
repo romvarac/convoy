@@ -4,7 +4,7 @@ import { parseConfig, settingProblems, type SettingProblem } from './config'
 import { isCiRunning } from './describe'
 import { ticketKeys } from './keys'
 import { resetMergeStep } from './merge'
-import type { BranchChanges, MergeAnswer, MergeView, NeedView, TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
+import type { AssignedTicket, BranchChanges, MergeAnswer, MergeView, NeedView, TagsAnswer, TicketListItem, TicketRecord, TicketView } from './protocol'
 
 // A few dozen repos and their merge requests take some seconds; a slow GitLab can take far longer.
 const REQUEST_TIMEOUT_MS = 90_000
@@ -18,7 +18,8 @@ const TAGS_EVERY_MS = 5 * 60_000
 /** The open ticket; null shows the list. */
 export const selected = atom<string | null>(null)
 export const ticket = atom<TicketView | null>(null)
-export const list = atom<{ tickets: TicketListItem[]; olderCount: number; doneCount: number; problems: string[] } | null>(null)
+export const list = atom<{ tickets: TicketListItem[]; done: TicketListItem[]; assigned: AssignedTicket[]; olderCount: number; problems: string[] } | null>(null)
+export const showsDone = atom(false)
 /** Comments in Jira that tag the person. */
 export const tags = atom<TagsAnswer>({ tags: [], problems: [] })
 const tagsAskedAt = atom(0)

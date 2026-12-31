@@ -31,7 +31,7 @@ function setup(said: Record<string, Said[] | Error>, ticketUrl: string | null = 
   }
   const start = async () => {
     const host = mockHost({ capabilities: ['workspace:read', 'notifications:show'], results: { 'notifications.show': { delivered: true } } })
-    const worker = await mountWorker({ default: (orca) => register(orca, { loadConfig: async () => config, records, getFrom: () => async () => [], searchJira: async () => [], jiraTags, now: () => time.now }) }, { host })
+    const worker = await mountWorker({ default: (orca) => register(orca, { loadConfig: async () => config, records, getFrom: () => async () => [], searchJira: async () => [], assignedInJira: async () => [], jiraTags, now: () => time.now }) }, { host })
     // Orca does not wait for a handler to finish, so neither does this.
     const wake = async () => { await worker.emit('workspace.changed', { context: null }); await new Promise((done) => setTimeout(done, 50)) }
     const tags = async (isFresh = false) => (await worker.request('tags.get', { isFresh })).tags.map(({ key, ids }) => [key, ...ids])

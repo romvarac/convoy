@@ -5,9 +5,13 @@ import type { TicketStatus } from './protocol'
 /** Finds the tickets with these keys. */
 export type SearchJira = (keys: string[]) => Promise<unknown>
 
+const searchAll = async (jql: string): Promise<unknown> =>
+  JSON.parse(await run('acli', ['jira', 'workitem', 'search', '--jql', jql, '--fields', 'key,summary,status', '--json', '--paginate']))
+
 /** Keys hold only letters, digits and a dash, so they are safe in a query. */
-export const acliSearch: SearchJira = async (keys) =>
-  JSON.parse(await run('acli', ['jira', 'workitem', 'search', '--jql', `key in (${keys.join(', ')})`, '--fields', 'key,summary,status', '--json', '--paginate']))
+export const acliSearch: SearchJira = (keys) => searchAll(`key in (${keys.join(', ')})`)
+/** Tickets of the person that are not finished. */
+export const acliAssigned = () => searchAll('assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC')
 
 export const isJiraAddress = (url: string | null) => url !== null && /^https:\/\/[a-z0-9-]+\.atlassian\.net\/browse\/$/i.test(url)
 
@@ -29,8 +33,10 @@ function parseTicket(value: Answer): [string, JiraTicket] {
 }
 
 export async function readJiraTickets(search: SearchJira, keys: string[]): Promise<Map<string, JiraTicket>> {
-  if (keys.length === 0) return new Map()
-  const answer = await search(keys)
+  return keys.length === 0 ? new Map() : parseTickets(await search(keys))
+}
+
+export function parseTickets(answer: unknown): Map<string, JiraTicket> {
   if (!Array.isArray(answer)) throw new Error('unexpected answer from Jira')
   return new Map(answer.map(parseTicket))
 }

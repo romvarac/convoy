@@ -8,7 +8,7 @@ import { fetchOrigin, findRepos, readBranchKeys, readChanges, readDiff, readRepo
 import { ConflictError, getLatest, mergeToDev, pullBranch, pushBranch, switchBranch } from './git-merge'
 import { readDev, readMrs, type Get } from './gitlab'
 import type { Config } from './config'
-import { isJiraAddress, readJiraTickets, type JiraTicket, type JiraTags, type SearchJira } from './jira'
+import { isJiraAddress, parseTickets, readJiraTickets, type JiraTicket, type JiraTags, type SearchJira } from './jira'
 import type { TicketKeys } from './keys'
 import { type MergeAnswer, LISTED_WEEKS, type TicketListItem, type TicketView } from './protocol'
 import { cancelMerge, finishMerge, readMerge, startMerge } from './resolve'
@@ -23,6 +23,7 @@ export type Deps = {
   records: string
   getFrom: (host: string) => Get
   searchJira: SearchJira
+  assignedInJira: () => Promise<unknown>
   jiraTags: JiraTags
   now: () => number
 }
@@ -58,18 +59,23 @@ function mostCommon(names: string[]): string {
   return names.reduce((best, name) => (countOf(name) > countOf(best) ? name : best), names[0] ?? '')
 }
 
-/** Jira is optional: without it, or when it cannot be read, the list still has every ticket. */
-async function askJira(search: SearchJira, keys: string[]): Promise<{ inJira: Map<string, JiraTicket>; problems: string[] }> {
+type FromJira = { listed: Map<string, JiraTicket>; assigned: Map<string, JiraTicket>; problems: string[] }
+
+/** Jira is optional: without it, or when it cannot be read, the list still has every ticket with a branch. */
+async function askJira({ searchJira, assignedInJira }: Deps, keys: string[]): Promise<FromJira> {
   try {
-    return { inJira: await readJiraTickets(search, keys), problems: [] }
+    const [listed, assigned] = await Promise.all([readJiraTickets(searchJira, keys), assignedInJira().then(parseTickets)])
+    return { listed, assigned, problems: [] }
   } catch (error) {
     const isMissing = error instanceof ToolError && error.code === 'ENOENT'
-    return { inJira: new Map(), problems: isMissing ? [] : [`Jira: ${(error as Error).message}. Finished tickets are listed too`] }
+    const problems = isMissing ? [] : [`Jira: ${(error as Error).message}. So tickets are not sorted by status, and finished ones are listed too`]
+    return { listed: new Map(), assigned: new Map(), problems }
   }
 }
 
-async function listTickets({ loadConfig, searchJira, now }: Deps): Promise<PluginRequests['tickets.list']['output']> {
-  const { root, keys, ticketUrl } = await loadConfig()
+async function listTickets(deps: Deps): Promise<PluginRequests['tickets.list']['output']> {
+  const { now } = deps
+  const { root, keys, ticketUrl } = await deps.loadConfig()
   const { found, problems } = await readAll(root, (path) => readBranchKeys(path, keys))
   const tickets = new Map<string, TicketListItem>()
   const names = new Map<string, string[]>()
@@ -91,17 +97,22 @@ async function listTickets({ loadConfig, searchJira, now }: Deps): Promise<Plugi
     }
   }
   const recent = [...tickets.values()].filter((ticket) => now() - ticket.lastCommitAt <= LISTED_WEEKS * WEEK_MS)
-  const jira = await askJira(searchJira, isJiraAddress(ticketUrl) ? recent.map(({ key }) => key) : [])
+  const jira = isJiraAddress(ticketUrl) ? await askJira(deps, recent.map(({ key }) => key)) : null
   const listed = recent.map((ticket) => {
-    const known = jira.inJira.get(ticket.key)
+    const known = jira?.listed.get(ticket.key)
     return known ? { ...ticket, name: ticket.name || known.title, status: known.status } : ticket
   })
-  const open = listed.filter(({ status }) => status?.stage !== 'done')
+    .sort((a, b) => b.lastCommitAt - a.lastCommitAt)
+  const isDone = ({ status }: TicketListItem) => status?.stage === 'done'
+  // Not in `recent`, which leaves out tickets whose branch is old.
+  const hasNoBranch = (key: string) => keys.parse(key) !== null && !tickets.has(key)
   return {
-    tickets: open.sort((a, b) => b.lastCommitAt - a.lastCommitAt),
+    tickets: listed.filter((ticket) => !isDone(ticket)),
+    done: listed.filter(isDone),
+    assigned: [...jira?.assigned ?? []].filter(([key]) => hasNoBranch(key))
+      .map(([key, { title, status }]) => ({ key, name: title, status, url: `${ticketUrl}${key}` })),
     olderCount: tickets.size - recent.length,
-    doneCount: listed.length - open.length,
-    problems: [...problems, ...jira.problems]
+    problems: [...problems, ...jira?.problems ?? []]
   }
 }
 

@@ -139,6 +139,9 @@ export type TicketListItem = {
   stalled: boolean
 }
 
+/** Assigned to the person in Jira, with no branch in any repo, so all there is to open is its page. */
+export type AssignedTicket = { key: string; name: string; status: TicketStatus; url: string }
+
 /** The newest comment of one ticket that tags the person and is neither answered nor done. `ids`: all of those. */
 export type TagView = { key: string; title: string; author: string; at: number; text: string; url: string; ids: string[] }
 export type TagsAnswer = { tags: TagView[]; problems: string[] }
@@ -146,7 +149,7 @@ export type TagsAnswer = { tags: TagView[]; problems: string[] }
 declare module 'orca' {
   interface PluginRequests {
     /** Tickets with a local branch and a recent commit; `olderCount` are left out. Git only, no GitLab calls. */
-    'tickets.list': { output: { tickets: TicketListItem[]; olderCount: number; doneCount: number; problems: string[] } }
+    'tickets.list': { output: { tickets: TicketListItem[]; done: TicketListItem[]; assigned: AssignedTicket[]; olderCount: number; problems: string[] } }
     /** Updates `origin/*` in the ticket's repos: never a branch or a file. */
     'ticket.fetch': { input: { key: string }; output: { problems: string[] } }
     'repo.changes': { input: { key: string; repo: string }; output: { branches: BranchChanges[] } }
