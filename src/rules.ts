@@ -298,7 +298,10 @@ export function buildTicket(input: TicketInput): TicketView {
   const openMrs = counted.reduce((sum, repo) => sum + repo.openMrs, 0)
 
   const isElsewhere = (repo: RepoView) => repo.checkout === 'other-branch' && repo.stage !== 'merged'
-  const rank = (repo: RepoView) => (repo.ignored ? 2 : isElsewhere(repo) ? 0 : 1)
+  // The least advanced first, after those whose stage is not known; of one stage, those on another branch first.
+  const rank = (repo: RepoView) => (repo.ignored ? STAGES.length : repo.stage === null ? -1 : STAGES.indexOf(repo.stage))
+  const byProgress = (a: RepoView, b: RepoView) =>
+    rank(a) - rank(b) || Number(isElsewhere(b)) - Number(isElsewhere(a)) || a.name.localeCompare(b.name)
   const own = input.repos.flatMap((repo) => (repo.lastOwn ? { repo: repo.name, ...repo.lastOwn } : []))
 
   return {
@@ -317,7 +320,7 @@ export function buildTicket(input: TicketInput): TicketView {
     needs: needs.map(({ urgency, ...need }) => ({ ...need, isBroken: urgency <= URGENCY.conflict })),
     waiting: counted.flatMap((repo) => repo.waiting)
       .sort((a, b) => (a.since ?? input.now) - (b.since ?? input.now) || a.repo.localeCompare(b.repo)),
-    repos: built.map(({ view }) => view).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)),
+    repos: built.map(({ view }) => view).sort(byProgress),
     lastWork: own.sort((a, b) => b.at - a.at)[0] ?? null,
     record: input.record,
     problems: [

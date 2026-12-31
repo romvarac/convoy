@@ -374,3 +374,14 @@ test('an MR into the branch of another ticket counts, as the work is built on th
   assert.deepEqual(into('feature/OPS-102-base'), ['open', 0, null, 'feature/OPS-102-base'])
   assert.deepEqual(into('feature/OPS-102-dev'), ['code', 1, NEW_MR, 'feature/OPS-102-dev'])
 })
+test('sorts repos by how far they are, the least first and ignored ones last', () => {
+  const away = { currentBranch: 'main' }
+  const names = ['a-merged', 'b-ready', 'c-ci', 'd-code', 'e-ignored', 'f-ready-away', 'g-unknown']
+  const t = build({
+    repos: names.map((name) => repo(name, name.endsWith('away') ? away : {})),
+    mrs: [mr('a-merged', { state: 'merged', mergedAt: NOW }), mr('b-ready'), mr('c-ci', { ci: 'running' }), mr('f-ready-away')],
+    projectFailures: { 'g/g-unknown': 'timed out' }, record: { mergeOrder: [], ignoreRepos: ['e-ignored'] }
+  })
+  assert.deepEqual(t.repos.map(({ name, stage }) => [name, stage]), [['g-unknown', null], ['d-code', 'code'], ['c-ci', 'ci'],
+    ['f-ready-away', 'open'], ['b-ready', 'open'], ['a-merged', 'merged'], ['e-ignored', 'code']])
+})

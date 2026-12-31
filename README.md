@@ -42,10 +42,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.11.0](https://github.com/romvarac/convoy/releases/tag/v0.11.0)
+Current version: [v0.11.1](https://github.com/romvarac/convoy/releases/tag/v0.11.1)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.11.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.11.1
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -70,6 +70,7 @@ Then fill in Settings → Plugins → Convoy:
 
 - **Stage** is that of the least advanced repo: Code (no MR, or only a draft), CI, To merge, Merged.
   "To merge" says nothing about review or testing.
+- **Repos** are listed by stage, the least advanced first, and ignored ones last.
 - **Manual CI** does not hold a repo back. Failed, cancelled or skipped CI needs you.
 - **Pull and push counts** are from your last fetch. "Fetch needed" means GitLab has a commit your clone
   does not; press **Fetch**.
