@@ -18,7 +18,7 @@ function mr(name: string, over: Partial<Mr> = {}): Mr {
   return {
     project: `g/${name}`, iid: 1, url: `https://gitlab.example.com/g/${name}/-/merge_requests/1`,
     title: 'feat(APP-179): x', state: 'open', draft: false, sourceBranch: 'feature/APP-179-x', targetBranch: 'master',
-    sha: `${name}-sha`, ci: 'success', conflict: 'no', committedAt: null, createdAt: NOW - 2 * DAY, mergedAt: null,
+    sha: `${name}-sha`, ci: 'success', conflict: 'no', committedAt: null, createdAt: NOW - 2 * DAY, mergedAt: null, releaseCi: null,
     review: { openComments: 0, hasReviewer: false, approved: false }, ...over
   }
 }
@@ -384,4 +384,24 @@ test('sorts repos by how far they are, the least first and ignored ones last', (
   })
   assert.deepEqual(t.repos.map(({ name, stage }) => [name, stage]), [['g-unknown', null], ['d-code', 'code'], ['c-ci', 'ci'],
     ['f-ready-away', 'open'], ['b-ready', 'open'], ['a-merged', 'merged'], ['e-ignored', 'code']])
+})
+const released = (name: string, status: string, over: Partial<Mr> = {}) =>
+  mr(name, { state: 'merged', mergedAt: NOW - HOUR, releaseCi: { branch: 'master', status, url: `https://gitlab.example.com/p/${name}` }, ...over })
+test('a pipeline that failed after the merge needs the person', () => {
+  const t = build({ repos: [repo('a'), repo('b')], mrs: [released('a', 'failed'), released('b', 'canceled', { releaseCi: { branch: 'master', status: 'canceled', url: null } })] })
+  assert.deepEqual(t.needs.map(({ repo, text, linkText, isBroken }) => [repo, text, linkText, isBroken]), [['a', 'master CI failed', 'Open pipeline', true], ['b', 'master CI cancelled', 'Open !1', true]])
+  assert.equal(t.needs[0].url, 'https://gitlab.example.com/p/a')
+  assert.deepEqual([t.stage, t.next], ['merged', 'Fix 2 items below'])
+})
+test('waits for the pipeline that runs after the merge, and says when all passed', () => {
+  const of = (...mrs: Mr[]) => build({ repos: [repo('a'), repo('b')], mrs })
+  const running = of(released('a', 'running'), released('b', 'success'))
+  assert.deepEqual(running.waiting.map(({ repo, text, linkText }) => [repo, text, linkText]), [['a', 'master CI running', 'Open pipeline']])
+  assert.equal(running.next, 'Wait for master CI in 1 repo')
+  assert.equal(of(released('a', 'success'), released('b', 'success')).next, 'All merged, and master CI passed')
+  assert.equal(of(released('a', 'success'), released('b', 'none')).next, 'All merged')
+})
+test('expects a pipeline in the first minutes after a merge', () => {
+  const statusAt = (mergedAt: number) => build({ repos: [repo('a')], mrs: [released('a', 'none', { mergedAt })] }).repos[0].branches[0].mrs[0].releaseCi?.status
+  assert.deepEqual([statusAt(NOW - 60_000), statusAt(NOW - HOUR)], ['pending', 'none'])
 })

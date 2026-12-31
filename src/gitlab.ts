@@ -1,7 +1,8 @@
 // Reads merge requests through the person's own `glab` sign-in. Only GET requests.
 import { run } from './exec'
 import type { TicketKeys } from './keys'
-import type { Pipeline } from './protocol'
+import { RELEASE_CI_BROKEN } from './describe'
+import type { Pipeline, ReleaseCi } from './protocol'
 import type { Mr } from './rules'
 
 const PAGE_SIZE = 100
@@ -36,7 +37,8 @@ export type MrOptions = {
   releaseBranch: string
 }
 
-type ListedMr = Omit<Mr, 'ci' | 'conflict' | 'committedAt' | 'review'>
+/** `mergeSha`: the commit that a merge left on the release branch. */
+type ListedMr = Omit<Mr, 'ci' | 'conflict' | 'committedAt' | 'review' | 'releaseCi'> & { mergeSha: string }
 type Json = Record<string, unknown>
 
 const unexpected = () => new Error('unexpected answer from GitLab')
@@ -72,7 +74,9 @@ function parseListed(value: unknown, { host, releaseBranch }: MrOptions): Listed
     targetBranch,
     sha: asText(mr.sha),
     createdAt: Date.parse(asText(mr.created_at)),
-    mergedAt: typeof mr.merged_at === 'string' ? Date.parse(mr.merged_at) : null
+    mergedAt: typeof mr.merged_at === 'string' ? Date.parse(mr.merged_at) : null,
+    // A project may also squash, or move the release branch to the commit itself.
+    mergeSha: asText(mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha)
   }
 }
 
@@ -107,8 +111,33 @@ async function readReview(get: Get, path: string, detail: Json): Promise<Mr['rev
   }
 }
 
-async function readDetails(get: Get, mr: ListedMr, isLocal: boolean): Promise<Mr> {
-  if (mr.state === 'merged') return { ...mr, ci: 'none', conflict: 'no', committedAt: null, review: null }
+const NOT_PASSED = new Set(['failed', 'canceled', 'skipped', 'none'])
+
+/** A newer pipeline of the release branch has the merge too, so one that passed or runs makes up for a failed one. */
+async function readReleaseCi({ get, host, releaseBranch }: MrOptions, { project, mergeSha }: ListedMr): Promise<ReleaseCi> {
+  const read = async (ref: string) => {
+    const { last_pipeline: pipeline } = asObject(await get(`projects/${encodeURIComponent(project)}/repository/commits/${encodeURIComponent(ref)}`))
+    if (pipeline === null) return { branch: releaseBranch, status: 'none', url: null }
+    const { status, web_url: url } = asObject(pipeline)
+    return { branch: releaseBranch, status: asText(status), url: typeof url === 'string' && url.startsWith(`https://${host}/`) ? url : null }
+  }
+  try {
+    const own = await read(mergeSha)
+    if (!(own.status in RELEASE_CI_BROKEN)) return own
+    const newest = await read(releaseBranch).catch(() => own)
+    return NOT_PASSED.has(newest.status) ? own : newest
+  } catch {
+    // Worth a question mark, not hiding that it is merged.
+    return { branch: releaseBranch, status: 'unknown', url: null }
+  }
+}
+
+async function readDetails(options: MrOptions, listed: ListedMr, { isLocal, isNewestMerge }: { isLocal: boolean; isNewestMerge: boolean }): Promise<Mr> {
+  const { get } = options
+  const { mergeSha, ...mr } = listed
+  if (mr.state === 'merged') {
+    return { ...mr, ci: 'none', conflict: 'no', committedAt: null, review: null, releaseCi: isNewestMerge ? await readReleaseCi(options, listed) : null }
+  }
   const project = `projects/${encodeURIComponent(mr.project)}`
   const path = `${project}/merge_requests/${mr.iid}`
   const [answer, commit] = await Promise.all([
@@ -124,7 +153,8 @@ async function readDetails(get: Get, mr: ListedMr, isLocal: boolean): Promise<Mr
     ci: detail.head_pipeline === null ? 'none' : asText(asObject(detail.head_pipeline).status),
     conflict: hasConflict ? 'yes' : CONFLICT_NOT_CHECKED.has(mergeStatus) ? 'unknown' : 'no',
     committedAt: commit === null ? null : Date.parse(asText(asObject(commit).committed_date)),
-    review: await readReview(get, path, detail)
+    review: await readReview(get, path, detail),
+    releaseCi: null
   }
 }
 
@@ -173,12 +203,15 @@ export async function readMrs(
     )
   ])
 
+  const isNewestMerge = (mr: ListedMr) =>
+    ![...found.values()].some((other) => other.project === mr.project && (other.mergedAt ?? 0) > (mr.mergedAt ?? 0))
   const mrs = await Promise.all(
-    [...found.values()].map((mr) => {
+    [...found.values()].map((listed) => {
+      const { mergeSha, ...mr } = listed
       const isLocal = localBranches.some(({ project, branch }) => project === mr.project && branch === mr.sourceBranch)
-      return readDetails(options.get, mr, isLocal).catch((error): Mr => {
+      return readDetails(options, listed, { isLocal, isNewestMerge: isNewestMerge(listed) }).catch((error): Mr => {
         projectFailures[mr.project] = reason(error)
-        return { ...mr, ci: 'unknown', conflict: 'unknown', committedAt: null, review: null }
+        return { ...mr, ci: 'unknown', conflict: 'unknown', committedAt: null, review: null, releaseCi: null }
       })
     })
   )

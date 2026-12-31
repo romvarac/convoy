@@ -37,7 +37,7 @@ test('reads an open MR found by title and by branch once', async () => {
   assert.deepEqual(result, { searchFailure: null, projectFailures: {}, mrs: [{ project: 'g/svc', iid: 7,
     url: 'https://gitlab.example.com/g/svc/-/merge_requests/7', title: 'feat(APP-179): x', state: 'open', draft: false,
     sourceBranch: 'feature/APP-179-x', targetBranch: 'master', sha: SHA, ci: 'manual', conflict: 'no', committedAt: null,
-    createdAt: Date.parse('2026-12-28T00:00:00Z'), mergedAt: null, review: { openComments: 0, hasReviewer: false, approved: false } }] })
+    createdAt: Date.parse('2026-12-28T00:00:00Z'), mergedAt: null, releaseCi: null, review: { openComments: 0, hasReviewer: false, approved: false } }] })
 })
 test('drops MRs of a longer ticket number', async () => {
   const other = raw({ title: 'feat(APP-1790): y', source_branch: 'feature/APP-1790' })
@@ -164,4 +164,34 @@ test("reads a dev branch's newest pipeline and its own open MR", async () => {
   assert.deepEqual(await read(new Error('404'), [raw()]), { status: 'unknown', mrUrl })
   assert.deepEqual(await read(failed, new Error('500')), { status: 'failed', mrUrl: null })
   assert.deepEqual(await read(failed, [raw({ web_url: 'https://elsewhere.example.com/7' })]), { status: 'failed', mrUrl: null })
+})
+/** Merged requests, and the pipeline of each commit or branch; an Error is thrown. */
+async function releaseCi(merged: Record<string, unknown>[], pipelines: Record<string, string | Error | null>) {
+  const asked: string[] = []
+  const get: Get = async (path) => {
+    if (path.startsWith('merge_requests?')) return merged.map((over) => raw({ state: 'merged', merged_at: '2026-12-29T00:00:00Z', ...over }))
+    const ref = path.split('/repository/commits/')[1]
+    asked.push(ref)
+    const status = pipelines[ref]
+    if (status === undefined || status instanceof Error) throw status ?? new Error(`unexpected ${path}`)
+    return { last_pipeline: status === null ? null : { status, web_url: `https://gitlab.example.com/p/${ref}` } }
+  }
+  const { mrs, projectFailures } = await readMrs('APP-179', [], get)
+  assert.deepEqual(projectFailures, {})
+  return { found: mrs.map((mr) => mr.releaseCi && [mr.iid, mr.releaseCi.status, mr.releaseCi.url]), asked }
+}
+test('reads the pipeline that ran on the release branch after a merge', async () => {
+  assert.deepEqual(await releaseCi([{ merge_commit_sha: 'm1' }], { m1: 'running' }), { found: [[7, 'running', 'https://gitlab.example.com/p/m1']], asked: ['m1'] })
+  assert.deepEqual((await releaseCi([{ merge_commit_sha: null, squash_commit_sha: 's1' }], { s1: 'success' })).asked, ['s1'])
+  assert.deepEqual((await releaseCi([{}], { [SHA]: null })).found, [[7, 'none', null]])
+  assert.deepEqual((await releaseCi([{ merge_commit_sha: 'm1' }], { m1: new Error('timed out') })).found, [[7, 'unknown', null]])
+})
+test('reads it only for the newest merge of a repo', async () => {
+  const old = { iid: 1, references: { full: 'g/svc!1' }, merge_commit_sha: 'old', merged_at: '2026-12-20T00:00:00Z' }
+  assert.deepEqual(await releaseCi([old, { merge_commit_sha: 'new' }], { new: 'success' }), { found: [null, [7, 'success', 'https://gitlab.example.com/p/new']], asked: ['new'] })
+})
+test('a failed pipeline no longer counts once a newer one of the release branch passed or runs', async () => {
+  const after = async (newest: string | Error | null) => (await releaseCi([{ merge_commit_sha: 'm1' }], { m1: 'failed', master: newest })).found[0]?.[1]
+  assert.deepEqual([await after('success'), await after('running'), await after('failed'), await after('skipped'), await after(null), await after(new Error('x'))],
+    ['success', 'running', 'failed', 'failed', 'failed', 'failed'])
 })

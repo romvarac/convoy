@@ -21,7 +21,12 @@ export type MrView = {
   into: string | null
   /** Null when it was not read: a merged one, or a failed lookup. */
   review: Review | null
+  /** Only of the newest merge in a repo. */
+  releaseCi: ReleaseCi | null
 }
+
+/** The pipeline that ran on the release branch, named `branch`, after a merge. `status` as in `MrView.ci`. */
+export type ReleaseCi = { branch: string; status: string; url: string | null }
 
 export type Review = { openComments: number; hasReviewer: boolean; approved: boolean }
 

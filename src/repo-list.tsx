@@ -1,5 +1,6 @@
 // The repos of a ticket, in a section per stage.
 import { Button, read, Row, set, Stack, Text } from 'orca'
+import { isReleaseOpen } from './describe'
 import { STAGE_NAMES } from './parts'
 import type { RepoView, Stage, TicketView } from './protocol'
 import { Repo } from './repo'
@@ -10,8 +11,8 @@ export type Section = Stage | 'unknown' | 'ignored'
 const SECTIONS: [Section, string][] = [
   ['unknown', 'Stage ?'], ['code', STAGE_NAMES.code], ['ci', STAGE_NAMES.ci], ['open', STAGE_NAMES.open], ['merged', STAGE_NAMES.merged], ['ignored', 'Ignored']
 ]
-/** Nothing is left to do in these. */
-const FOLDED_AT_FIRST: Section[] = ['merged', 'ignored']
+/** Nothing is left to do in these, unless a pipeline after a merge still runs or failed. */
+const isFoldedAtFirst = (section: Section, repos: RepoView[]) => section === 'ignored' || (section === 'merged' && !repos.some(isReleaseOpen))
 
 const sectionOf = ({ ignored, stage }: RepoView): Section => ignored ? 'ignored' : stage ?? 'unknown'
 
@@ -31,7 +32,7 @@ export function RepoList({ view }: { view: TicketView }) {
   return (
     <>
       {sections.map(({ section, title, repos }) => {
-        const isOpen = read(sectionsOpen)[section] ?? (sections.length === 1 || !FOLDED_AT_FIRST.includes(section))
+        const isOpen = read(sectionsOpen)[section] ?? (sections.length === 1 || !isFoldedAtFirst(section, repos))
         return (
           <Stack key={section} gap="sm">
             <Row>

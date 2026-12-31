@@ -1,4 +1,5 @@
 // Turns what git and GitLab said into what the panel shows. No I/O here.
+import { CI_RUNNING, RELEASE_CI_BROKEN } from './describe'
 import { isDevName, type TicketKeys } from './keys'
 import type { BranchView, MrView, MergeView, NeedView, Pipeline, RepoView, Stage, Sync, TicketRecord, TicketView, WaitView, DevBranch } from './protocol'
 
@@ -49,6 +50,7 @@ export type Mr = {
   createdAt: number
   mergedAt: number | null
   review: MrView['review']
+  releaseCi: MrView['releaseCi']
   /** Only read when the branch is not in the local clone. */
   committedAt: number | null
 }
@@ -122,8 +124,8 @@ function syncNeed(sync: Sync): { text: string; urgency: number } | null {
 }
 
 function viewMr(mr: Mr, releaseBranch: string): MrView {
-  const { iid, url, state, draft, ci, conflict, createdAt, review } = mr
-  return { iid, url, state, draft, ci, conflict, createdAt, review, into: mr.targetBranch === releaseBranch ? null : mr.targetBranch }
+  const { iid, url, state, draft, ci, conflict, createdAt, review, releaseCi } = mr
+  return { iid, url, state, draft, ci, conflict, createdAt, review, releaseCi, into: mr.targetBranch === releaseBranch ? null : mr.targetBranch }
 }
 
 /** Branches with commits made after the last merge, and no open merge request to carry them. */
@@ -245,6 +247,13 @@ function buildRepo(project: string, git: GitRepo | undefined, allMrs: Mr[], inpu
     if (stage === 'code') for (const mr of drafts) need(URGENCY.draft, `!${mr.iid} is a draft`, mr)
   }
   for (const mr of mrs) {
+    if (!mr.releaseCi) continue
+    const { branch, status, url } = mr.releaseCi
+    const link = url ? { url, linkText: 'Open pipeline' } : linkTo(mr)
+    if (status in RELEASE_CI_BROKEN) needs.push({ repo: name, text: `${branch} ${RELEASE_CI_BROKEN[status]}`, urgency: URGENCY.ci, ...link })
+    if (CI_RUNNING.has(status)) waiting.push({ repo: name, text: `${branch} CI ${status.replaceAll('_', ' ')}`, since: null, ...link })
+  }
+  for (const mr of mrs) {
     const keys = input.keys.findIn(mr.title)
     if (mr.state === 'open' && keys.length > 0 && !keys.includes(input.key)) {
       need(URGENCY.title, `!${mr.iid} title says ${keys[0]}`, mr)
@@ -264,7 +273,12 @@ function nextStep(input: TicketInput, repos: RepoView[], needCount: number, open
   if (needCount > 0) return `Fix ${plural(needCount, 'item')} below`
   const waiting = repos.filter((repo) => repo.stage === 'ci').length
   if (waiting > 0) return `Wait for CI in ${plural(waiting, 'repo')}`
-  if (repos.every((repo) => repo.stage === 'merged')) return 'All merged'
+  if (repos.every((repo) => repo.stage === 'merged')) {
+    const after = repos.map(({ branches }) => branches.flatMap(({ mrs }) => mrs.flatMap(({ releaseCi }) => releaseCi?.status ?? [])))
+    const running = after.filter((statuses) => statuses.some((status) => CI_RUNNING.has(status))).length
+    if (running > 0) return `Wait for ${input.releaseBranch} CI in ${plural(running, 'repo')}`
+    return after.every((statuses) => statuses.includes('success')) ? `All merged, and ${input.releaseBranch} CI passed` : 'All merged'
+  }
   const notInDev = repos.filter(({ devMerge }) => devMerge && devMerge.targets.length > 0 && devMerge.missing > 0).length
   if (notInDev > 0) return `Merge ${plural(notInDev, 'repo')} to dev`
   const goal = `Get ${plural(openMrs, 'MR')} reviewed and merged`
@@ -275,7 +289,13 @@ function nextStep(input: TicketInput, repos: RepoView[], needCount: number, open
   return first ? `${goal}, starting with ${first}` : goal
 }
 
-export function buildTicket(input: TicketInput): TicketView {
+/** GitLab takes some seconds to make the pipeline of a merge. */
+const NEW_PIPELINE_MS = 3 * 60_000
+const expectPipeline = (now: number) => (mr: Mr): Mr =>
+  mr.releaseCi?.status === 'none' && mr.mergedAt !== null && now - mr.mergedAt < NEW_PIPELINE_MS ? { ...mr, releaseCi: { ...mr.releaseCi, status: 'pending' } } : mr
+
+export function buildTicket(given: TicketInput): TicketView {
+  const input = { ...given, mrs: given.mrs.map(expectPipeline(given.now)) }
   const projects = new Set([
     ...input.repos.filter((repo) => repo.branches.length > 0).map((repo) => repo.project),
     ...input.mrs.map((mr) => mr.project)

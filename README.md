@@ -42,10 +42,10 @@ kept in `~/.local/share/convoy/<ticket>.json`.
 
 ## Add it to Orca
 
-Current version: [v0.12.0](https://github.com/romvarac/convoy/releases/tag/v0.12.0)
+Current version: [v0.13.0](https://github.com/romvarac/convoy/releases/tag/v0.13.0)
 
 ```sh
-orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.12.0
+orca plugin install https://github.com/romvarac/convoy/releases/tag/v0.13.0
 ```
 
 Convoy runs its own code as your user. It reads your Orca projects, workspaces and terminals, opens files
@@ -70,7 +70,8 @@ Then fill in Settings → Plugins → Convoy:
 
 - **Stage** is that of the least advanced repo: Code (no MR, or only a draft), CI, To merge, Merged.
   "To merge" says nothing about review or testing.
-- **Repos** are in a section per stage, the least advanced first. Merged and ignored ones are folded at first.
+- **Repos** are in a section per stage, the least advanced first. Merged and ignored ones are folded at first,
+  unless CI after a merge still runs or failed.
 - **Manual CI** does not hold a repo back. Failed, cancelled or skipped CI needs you.
 - **Pull and push counts** are from your last fetch. "Fetch needed" means GitLab has a commit your clone
   does not; press **Fetch**.
@@ -101,6 +102,9 @@ Then fill in Settings → Plugins → Convoy:
 - **The ticket list** names a ticket after the words that follow the key in most of its branch names, and has tickets with a commit in the last 6 weeks. An older one still opens from its workspace.
 - **Next** names the first thing to do: finish a merge, fix what needs you, wait for CI, merge to dev, then get the
   MRs merged.
+- **"master CI passed"** on a merged repo is about the pipeline that ran on the release branch after its newest merge.
+  One that failed needs you, unless a newer pipeline of that branch passed or runs. What the pipeline does, such as
+  deploying, is up to your project.
 - **While CI runs**, and for 3 minutes after a push, an open ticket is read again every 30 seconds if you can see it.
 - **Stalled** means no commit for more than 3 days.
 - **`?`** means GitLab could not be read or has not decided yet. It is never shown as "no MR".

@@ -110,3 +110,12 @@ test('splits the part in brackets off the name of a ticket', () => {
   assert.deepEqual(nameParts('checkout page'), { area: null, name: 'Checkout page' })
   assert.deepEqual([nameParts('[only]'), nameParts('')], [{ area: null, name: '[only]' }, { area: null, name: '' }])
 })
+test('says how the pipeline after a merge went, and refreshes while it runs', () => {
+  const merged = (status: string) => ({ ...mr, state: 'merged' as const, releaseCi: { branch: 'main', status, url: null } })
+  const branch = (status: string) => ({ name: 'b', createMrUrl: null, isDev: false, behindRelease: null, sync: null, mrs: [merged(status)] })
+  assert.deepEqual(['success', 'running', 'failed', 'none', 'unknown'].map((status) => tones(branch(status), NOW)), [
+    { '!12 merged': 'success', 'main CI passed': 'success' }, { '!12 merged': 'success', 'main CI running': 'warning' }, { '!12 merged': 'success', 'main CI failed': 'danger' },
+    { '!12 merged': 'success', 'no main CI': undefined }, { '!12 merged': 'success', 'main CI ?': undefined }])
+  const running = (status: string) => isCiRunning([{ ...sampleRepo('a'), devMerge: null, branches: [branch(status)] }])
+  assert.deepEqual([running('running'), running('success')], [true, false])
+})

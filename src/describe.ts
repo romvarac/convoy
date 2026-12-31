@@ -22,11 +22,16 @@ const CONFLICT_FACTS: Record<MrView['conflict'], Fact[]> = {
   no: [],
   unknown: [{ text: 'conflict ?' }]
 }
-const CI_RUNNING = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running'])
+export const CI_RUNNING = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running'])
 
-/** On an open merge request, or on the dev branch. */
+/** On an open merge request, on the dev branch, or on the release branch after a merge. */
 export const isCiRunning = (repos: RepoView[]): boolean => repos.some(({ ignored, branches, devMerge }) => !ignored && (
-  CI_RUNNING.has(devMerge?.pipeline?.status ?? '') || branches.some(({ mrs }) => mrs.some((mr) => mr.state === 'open' && CI_RUNNING.has(mr.ci)))))
+  CI_RUNNING.has(devMerge?.pipeline?.status ?? '') || branches.some(({ mrs }) => mrs.some((mr) => CI_RUNNING.has(mr.releaseCi?.status ?? '') || mr.state === 'open' && CI_RUNNING.has(mr.ci)))))
+
+export const RELEASE_CI_BROKEN: Record<string, string> = { failed: 'CI failed', canceled: 'CI cancelled' }
+/** Its work is merged, but the pipeline after that still runs or did not pass. */
+export const isReleaseOpen = ({ branches }: RepoView): boolean =>
+  branches.some(({ mrs }) => mrs.some(({ releaseCi }) => releaseCi && (CI_RUNNING.has(releaseCi.status) || releaseCi.status in RELEASE_CI_BROKEN)))
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -105,6 +110,8 @@ export function branchFacts({ sync, mrs, isDev, behindRelease }: BranchView, now
   if (merged.length > 0) {
     const more = merged.length > 1 ? `, ${merged.length - 1} more` : ''
     facts.push({ text: `!${merged[0].iid} merged${more}`, tone: 'success' })
+    const releaseCi = merged.find((mr) => mr.releaseCi)?.releaseCi
+    if (releaseCi) facts.push(pipelineFact(releaseCi.status, releaseCi.branch))
   }
   if (mrs.length === 0 && !isDev) facts.push(isUncertain ? { text: 'MR ?' } : { text: 'no MR', tone: 'warning' })
   return facts
@@ -117,10 +124,10 @@ export function devFact({ targets: [dev], missing }: DevMerge): Fact {
   return { text: `${countCommits(missing)} not in ${name}`, tone: 'warning' }
 }
 
-/** Of the dev branch, so it is not mixed up with that of the merge request. */
-export function pipelineFact(status: string): Fact {
+/** Of the dev or release branch, so it is not mixed up with that of the merge request. */
+export function pipelineFact(status: string, of = 'dev'): Fact {
   const fact = ciFact(status)
-  return { ...fact, text: status === 'none' ? 'no dev CI' : `dev ${fact.text}` }
+  return { ...fact, text: status === 'none' ? `no ${of} CI` : `${of} ${fact.text}` }
 }
 
 export const describeUnpushed = (sync: Sync) => sync.kind === 'counts' ? countCommits(sync.ahead) : 'new branch'

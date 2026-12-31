@@ -1011,7 +1011,7 @@ test('keeps the repo where it was shown once it needs nothing more, with what wa
 const isDrawn = (view: View) => [view.findAll({ text: 'APP-179', type: 'Heading' }).length, view.errors.length + view.warnings.length]
 test('draws a branch with two merge requests that say the same', async () => {
   const repo = sampleRepo('one')
-  const mr = (iid: number, into: string | null) => ({ iid, url: `https://gitlab.example.com/${iid}`, state: 'open' as const, draft: false, ci: 'manual', conflict: 'no' as const, createdAt: NOW, review: null, into })
+  const mr = (iid: number, into: string | null) => ({ iid, url: `https://gitlab.example.com/${iid}`, state: 'open' as const, draft: false, ci: 'manual', conflict: 'no' as const, createdAt: NOW, review: null, into, releaseCi: null })
   const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, repos: [{ ...repo, branches: [{ ...repo.branches[0], mrs: [mr(1, null), mr(2, 'feature/APP-1')] }] }] }) }).view
   assert.deepEqual(isDrawn(view), [1, 0])
   assert.equal(view.findAll({ text: 'CI manual', type: 'Text' }).length, 2)
@@ -1120,4 +1120,18 @@ test('shows the repos of the only section, even when they are merged', async () 
   await view.press({ text: 'Merged (1)' })
   assert.deepEqual(reposIn(view), [])
   await view.unmount()
+})
+const releasedRepo = (name: string, status: string) => {
+  const repo = sampleRepo(name, { stage: 'merged' })
+  const [branch] = repo.branches
+  return { ...repo, branches: [{ ...branch, mrs: [{ ...branch.mrs[0], state: 'merged' as const, releaseCi: { branch: 'main', status, url: null } }] }] }
+}
+test('opens the merged section while a pipeline after a merge runs or failed', async () => {
+  const drawn = async (status: string) => {
+    const view = await start({ branch: BRANCH, ticket: () => ({ ...SAMPLE, needs: [], waiting: [], repos: [sampleRepo('new', { stage: 'code' }), releasedRepo('old', status)] }) }).view
+    const names = reposIn(view)
+    await view.unmount()
+    return names
+  }
+  assert.deepEqual([await drawn('running'), await drawn('failed'), await drawn('success'), await drawn('none')], [['new', 'old'], ['new', 'old'], ['new'], ['new']])
 })
